@@ -192,6 +192,14 @@ let lastPayload = "";
  */
 let pushChain = Promise.resolve();
 /**
+ * How long one state push may take, body read included. Every push waits for the
+ * one before it, so a request that never settles (a half-open socket, a relay host
+ * that went to sleep) would otherwise freeze every later tablet update until the
+ * browser gave up on it. An abort is a failed push like any other: the fingerprint
+ * is forgotten and the next push resends.
+ */
+const STATE_PUSH_TIMEOUT_MS = 15000;
+/**
  * Sequence number carried by every push, so the relay can tell "older" from
  * "newer" rather than "arrived later". Never reset while the tab lives.
  */
@@ -3071,14 +3079,19 @@ async function sendState(force) {
   const body = JSON.stringify({ ...state, seq: ++pushSeq, gen: pushGen });
 
   try {
+    const signal = AbortSignal.timeout(STATE_PUSH_TIMEOUT_MS);
     const res = await fetch(`${cfg.base}/api/state?token=${encodeURIComponent(cfg.token)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body
+      body,
+      signal
     });
     // 409 is an answer, not a transport failure: it says a newer state won.
     if ( !res.ok && (res.status !== 409) ) throw new Error(`relay said ${res.status}`);
     const answer = await res.text().catch(() => "");
+    // A body read cut off by the timeout reads as "" here, which a pre-contract
+    // relay used to send for success; this push was never answered, so fail it.
+    if ( signal.aborted ) throw new Error("state push timed out");
     if ( !pushAccepted(res.status, answer) ) {
       // The relay is holding something other than this. Forget the fingerprint so
       // the next push actually goes out instead of matching a state that was
