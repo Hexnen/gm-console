@@ -1085,6 +1085,10 @@ const CMD_CONDS = "conds";    // {id, who}          list the conditions this wor
 /* Chat. The broadcast carries the public feed; this asks for the same list with the
  * whispers and blind rolls filled in, and the answer reaches this tablet alone. */
 const CMD_FEED = "feed";      // {}                 the recent chat, secrets included (answers only)
+/* The broadcast carries a hidden combatant as a stub ({id, hidden, active?}) because a
+ * viewer may be lying in front of the players; this asks for the encounter with those
+ * rows filled in, and the answer reaches this tablet alone. */
+const CMD_COMBAT = "combat";  // {}                 the encounter, hidden combatants included (answers only)
 
 /*
  * Tile parameters. Every bound here is a copy of the one in scripts/boards.mjs,
@@ -3885,6 +3889,11 @@ function setRole(role) {
   // promoted back must get it. The relay is still what decides — this only stops the
   // GM discovering it by tapping.
   if ( !feedSheet.hidden ) feedReveal.hidden = !canAct();
+  // The hidden combatants were fetched under the same permission as the whispers.
+  if ( !canAct() && hiddenFoes.size ) {
+    hiddenFoes = new Map();
+    if ( !combatSheet.hidden ) renderCombat();
+  }
   // Losing the button is not losing the text. A demotion is the moment the tablet
   // is handed to the players, and the whispers already on the screen were fetched
   // under a permission this device no longer has, so they go with it.
@@ -4429,6 +4438,58 @@ let conditionList = [];
  */
 let condsGaveUp = false;
 /**
+ * Hidden combatants in full, by id, as the GM last answered CMD_COMBAT. Fetched only
+ * by a device that may act and only while the sheet is open; dropped on close, on a
+ * demotion to viewer and on a revoke (closeSheets), like the revealed feed.
+ */
+let hiddenFoes = new Map();
+/** A CMD_COMBAT question is out; and whether a frame arrived meanwhile and it must be asked again. */
+let hiddenAsking = false, hiddenAgain = false;
+
+/** Is this row the broadcast's stub for a hidden combatant (no name, no numbers)? */
+function isHiddenStub(foe) {
+  return !!foe?.hidden && (foe.name === undefined);
+}
+
+/**
+ * Fill in the hidden combatants the broadcast stubbed, on the GM's own device.
+ * Asked on open and again on every frame that still carries a stub, one question at
+ * a time, so a hidden row's hit points follow the fight like every other row.
+ */
+function askHidden() {
+  const combat = state.combat;
+  if ( combatSheet.hidden || !canAct() || !gmOnline || !combat ) return;
+  if ( !(combat.turns ?? []).some(isHiddenStub) ) {
+    hiddenFoes = new Map();
+    return;
+  }
+  if ( hiddenAsking ) {
+    hiddenAgain = true;
+    return;
+  }
+  hiddenAsking = true;
+  hiddenAgain = false;
+  sendCommand(CMD_COMBAT, {}, {
+    onAnswer: data => {
+      hiddenAsking = false;
+      if ( combatSheet.hidden || !canAct() ) return;
+      if ( data?.combat && (data.combat.id === state.combat?.id) ) {
+        hiddenFoes = new Map((data.combat.turns ?? [])
+          .filter(foe => foe?.id && foe.hidden && !isHiddenStub(foe))
+          .map(foe => [foe.id, foe]));
+        renderCombat();
+      }
+      if ( hiddenAgain ) askHidden();
+    },
+    onGiveUp: () => {
+      hiddenAsking = false;
+      hiddenAgain = false;
+    },
+    fail: "Nie udało się pobrać ukrytych uczestników"
+  });
+}
+
+/**
  * The amount the damage and healing buttons apply, as typed.
  *
  * Kept out here rather than read off the field at tap time, because the sheet is
@@ -4443,6 +4504,7 @@ function openCombat() {
   combatSheet.hidden = false;
   combatReadonly.hidden = canAct();
   renderCombat();
+  askHidden();
 }
 
 /** The only way the sheet closes, so a hold on "zakończ" can never outlive it. */
@@ -4454,6 +4516,8 @@ function closeCombat() {
   openFoe = "";
   conditionList = [];
   condsGaveUp = false;
+  hiddenFoes = new Map();
+  hiddenAgain = false;
 }
 
 /**
@@ -4473,7 +4537,10 @@ function syncCombat() {
     if ( !combatSheet.hidden ) closeCombat();
     return;
   }
-  if ( !combatSheet.hidden ) renderCombat();
+  if ( !combatSheet.hidden ) {
+    renderCombat();
+    askHidden();
+  }
 }
 
 combatBtn.addEventListener("click", () => {
@@ -4496,12 +4563,21 @@ function renderCombat() {
     openFoe = "";
     conditionList = [];
     condsGaveUp = false;
+    hiddenFoes = new Map();
   }
   combatTitle.textContent = combat.name || "Walka";
 
-  const parts = [turnRow(combat)];
-  const turns = combat.turns ?? [];
-  if ( turns.length ) for ( const foe of turns ) parts.push(...combatantRows(combat, foe));
+  // A stub is filled in from the GM's answer (askHidden); whose turn it is still
+  // comes from the live frame, which is newer than the answer.
+  const turns = (combat.turns ?? []).map(foe => {
+    const full = isHiddenStub(foe) ? hiddenFoes.get(foe.id) : null;
+    if ( !full ) return foe;
+    const { active, ...rest } = full;
+    return foe.active ? { ...rest, active: true } : rest;
+  });
+  const view = { ...combat, turns };
+  const parts = [turnRow(view)];
+  if ( turns.length ) for ( const foe of turns ) parts.push(...combatantRows(view, foe));
   else parts.push(noticeRow("Nikt jeszcze nie jest w starciu"));
   parts.push(endRow(combat));
   repaint(combatList, parts);
@@ -4549,7 +4625,7 @@ function turnRow(combat) {
   info.style.flex = "1";
   const up = (combat.turns ?? []).find(foe => foe.active);
   info.textContent = combat.started
-    ? `Runda ${combat.round} · ${up ? up.name : "niczyja tura"}`
+    ? `Runda ${combat.round} · ${up ? (up.name ?? "ukryty uczestnik") : "niczyja tura"}`
     : "Walka jeszcze się nie zaczęła";
 
   // "Start" and "next" are the same tap on the GM's side — a tracker on round 0
@@ -4642,7 +4718,8 @@ function combatantRows(combat, foe) {
   }
   const name = document.createElement("span");
   name.className = "t";
-  name.textContent = foe.name;
+  // A hidden combatant's stub carries no name: the broadcast keeps it from a viewer.
+  name.textContent = isHiddenStub(foe) ? "Ukryty uczestnik" : foe.name;
   go.append(name);
 
   const marks = `${foe.active ? "▶" : ""}${foe.defeated ? "💀" : ""}${foe.hidden ? "👁" : ""}`;
@@ -4654,7 +4731,9 @@ function combatantRows(combat, foe) {
   }
   // Tapping the name opens the controls; like the playlist row, it is the one
   // gesture here that cannot change anything.
-  go.addEventListener("click", () => toggleFoe(combat, foe));
+  // A stub has nothing to open: no numbers, no conditions, nothing to change.
+  if ( isHiddenStub(foe) ) go.disabled = true;
+  else go.addEventListener("click", () => toggleFoe(combat, foe));
 
   row.append(init, go);
 

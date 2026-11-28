@@ -225,6 +225,8 @@ let pushSeq = 0;
 let pushGen = newPushGen();
 /** Set once the relay has rejected our credential, so the retry loop stops and the GM is warned exactly once. */
 let authRejected = false;
+/** The permanent "rejected" toast shown by abandon(), removed when the latch is cleared (a later success must not leave it on screen). */
+let abandonNote = null;
 /**
  * Monotonic connection generation, bumped by every teardown and every connect.
  * An async continuation captures the value it started under and gives up when it
@@ -495,6 +497,17 @@ Hooks.once("ready", () => {
     // lighting tweak writes the Scene document too and must not cost every paired
     // tablet a state frame.
     if ( SCENE_FIELDS.some(field => field in changed) ) schedulePush("scenes");
+  });
+
+  // The token is a client setting, so it lives in this browser's localStorage and
+  // every tab of the same profile shares it, but onChange (the reconnect) runs only
+  // in the tab that wrote it. A rotation from another tab ends this tab's stream at
+  // the relay, and its 401 probe can latch the old token as rejected before the new
+  // one is even written. The storage event fires in every *other* tab, so it is the
+  // one place this tab learns of the new credential; never in the writing tab, so it
+  // does not double that tab's own reconnect.
+  window.addEventListener("storage", event => {
+    if ( event.key === `${MODULE_ID}.token` ) reconnect();
   });
 
   reconnect();
@@ -1193,9 +1206,16 @@ function effectActor(effect) {
  * not in the state, and the tablet hides its combat button rather than showing an
  * empty tracker. Same rule as everywhere else here: publish what is true, omit what
  * is not, and never publish a `false`.
+ *
+ * A hidden combatant follows the chat feed's rule (see "WHO MAY SEE IT" below): the
+ * broadcast reaches a viewer lying face-up in front of the players, so it carries
+ * only a stub — the id, the hidden mark and whether it is up — and none of the name,
+ * image, initiative, hit points or conditions. The GM's own device gets the full
+ * row by asking (`!combat`), which the relay refuses to a viewer.
+ * @param {boolean} [secrets]  Include hidden combatants in full. Never for the broadcast.
  * @returns {{combat?: object}}
  */
-function buildCombat() {
+function buildCombat(secrets = false) {
   const combat = currentCombat();
   publishedCombatId = combat?.id ?? null;
   if ( !canControlCombat(combat) ) return {};
@@ -1206,6 +1226,10 @@ function buildCombat() {
   // including whatever the system did to it.
   for ( const [index, combatant] of (combat.turns ?? []).entries() ) {
     if ( turns.length >= MAX_COMBATANTS ) break;
+    if ( combatant.hidden && !secrets ) {
+      turns.push({ id: combatant.id, hidden: true, ...((index === combat.turn) ? { active: true } : {}) });
+      continue;
+    }
     const vitals = readVitals(combat, combatant);
     const conditions = readConditions(combatant.actor);
     const img = combatant.img ? absoluteImage(combatant.img) : "";
@@ -2676,6 +2700,20 @@ async function commandFeed(payload) {
 }
 
 /**
+ * The encounter with its hidden combatants filled in, for the GM's own device.
+ *
+ * The broadcast publishes a hidden combatant as a stub (buildCombat), for the same
+ * reason it stubs a whisper; this is `!feed` for the tracker, answered to the asking
+ * device alone and refused to a viewer by the relay.
+ * @returns {Promise<object>}
+ */
+async function commandCombat() {
+  if ( !game.user?.isGM ) return { ok: false, text: "Tylko MG może widzieć ukrytych uczestników" };
+  const { combat } = buildCombat(true);
+  return combat ? { ok: true, combat } : { ok: false, text: "To starcie już się nie toczy" };
+}
+
+/**
  * Every console command, by name. A table rather than a chain so that adding one
  * is adding one line here plus a handler, and so an unknown name is refused in
  * exactly one place.
@@ -2694,7 +2732,8 @@ const COMMANDS = {
   hp: commandHitPoints,
   cond: commandCondition,
   conds: commandConditions,
-  feed: commandFeed
+  feed: commandFeed,
+  combat: commandCombat
 };
 
 /**
@@ -3154,6 +3193,7 @@ export function reconnect() {
   // A deliberate reconnect means the GM changed something (usually the token in
   // the pairing window), so give a previously rejected credential a fresh start.
   authRejected = false;
+  clearAbandonNote();
   announceLink();
   connect();
 }
@@ -3187,6 +3227,7 @@ function connect() {
     // a reload. The epoch check in verifyThenRetry is the primary guard; this is
     // the one that also covers a latch set from any other direction.
     authRejected = false;
+    clearAbandonNote();
     console.log(`${MODULE_ID} | connected to ${cfg.base}`);
     pushState(true);
   });
@@ -3288,7 +3329,13 @@ function abandon(messageKey) {
   retryTimer = null;
   const message = game.i18n.localize(messageKey);
   console.warn(`${MODULE_ID} | ${message}`);
-  ui.notifications.error(message, { permanent: true });
+  abandonNote = ui.notifications.error(message, { permanent: true });
+}
+
+/** Take down the permanent toast abandon() put up, once the latch it reported is cleared. */
+function clearAbandonNote() {
+  try { abandonNote?.remove?.(); } catch { /* already gone */ }
+  abandonNote = null;
 }
 
 function parse(event) {
