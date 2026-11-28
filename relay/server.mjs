@@ -712,8 +712,9 @@ function streamWritable(res) {
   // write() on a finished response returns false rather than throwing, so a
   // try/catch would never fire: check explicitly or dead streams pile up.
   if ( res.writableEnded || res.destroyed ) {
-    gms.delete(res);
+    const wasGm = gms.delete(res);
     pads.delete(res);
+    if ( wasGm ) failPendingFor(res, "stream already closed");
     return false;
   }
   // writableLength is what Node has accepted from us and not yet handed to the
@@ -938,6 +939,7 @@ function capGmStreams() {
     const oldest = gms.values().next().value;
     gms.delete(oldest);
     oldest.end();
+    failPendingFor(oldest, "replaced by a newer GM stream");
   }
 }
 
@@ -1283,6 +1285,10 @@ const server = http.createServer(async (req, res) => {
       gms.delete(res);
       pads.delete(res);
       if ( wantsGm ) {
+        // A tab that reloads, closes or crashes mid-macro never posts its result,
+        // and its replacement does not know the old ids: answer those calls now
+        // instead of leaving the tablet on a spinner until PENDING_TTL_MS.
+        failPendingFor(res, "gm stream closed");
         noteGmChurn();
         // The tab that left may have been the publisher — a reload, a closed
         // pop-out, a crash — and nothing else would ask the survivors for a
@@ -1356,6 +1362,8 @@ const server = http.createServer(async (req, res) => {
     for ( const gmRes of [...gms] ) {
       gms.delete(gmRes);
       gmRes.end();
+      // Its result would come back under the old token and be refused anyway.
+      failPendingFor(gmRes, "master token rotated");
     }
     return sendJson(res, 200, { token: TOKEN });
   }
