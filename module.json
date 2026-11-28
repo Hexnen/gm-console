@@ -1,6 +1,6 @@
 {
   "id": "gm-console",
-  "title": "GM Console (Tablet Hotbar)",
+  "title": "Moinen's GM Console (Tablet Hotbar)",
   "description": "Turns a tablet into a macro console for the GM. Streams an editable board of macros to a small relay; tapping a tile executes the macro in this Foundry session and reports back what it did.",
   "version": "2.1.8",
   "compatibility": {
