@@ -40,12 +40,43 @@ On a first start with no master token it prints a **one-time bootstrap code**:
 | `HOST` | `0.0.0.0` | Bind address. |
 | `TRUST_PROXY` | unset | Honour `cf-connecting-ip` **for the pairing rate limit only** — nothing else has ever trusted a header, and nothing grants access based on where a request appears to come from. Set it only behind a proxy that overwrites the header, or the rate limit can be bypassed by forging it. |
 | `GMC_TOKEN` | unset | Optional: pin the master token instead of generating one. Rotation is refused while it is set. |
+| `GMC_STATE_DIR` | see below | Folder for `secrets.json`, `devices.json`, `action-log.jsonl` and `bootstrap-code.txt`. Created if missing. |
 | `GMC_OPEN_CLAIM` | unset | Let `GET /api/master/code` hand the bootstrap code to **any** caller that can reach the port, so claiming needs no typing. **Only for a relay on a trusted LAN.** Off by default, and then the printed code is always required. The relay logs a warning at startup while it is on. |
 
 The relay refuses to start if `secrets.json` or `devices.json` exists but cannot be read or
 parsed. That is deliberate: coming up with an empty master token would silently revert it to
 "unclaimed" and let anyone claim it, and an unreadable device list would be overwritten by
 the next pairing. Fix or delete the file.
+
+### Where the relay keeps its state
+
+`secrets.json` holds the master token (arbitrary JS in the GM's session), `devices.json`
+every tablet token. Foundry serves its whole Data folder as static files with no login, so
+a relay run from `<FoundryData>/modules/gm-console/relay/` used to hand the master token to
+anyone who asked for `/modules/gm-console/relay/secrets.json`. The folder is now chosen
+like this:
+
+1. `GMC_STATE_DIR`, when set. A warning is logged if it is inside a Foundry Data folder.
+2. Otherwise, when `server.mjs` runs from inside a Foundry Data folder (an ancestor holding
+   `modules/`, `systems/` and `worlds/`): a per-user folder, `%APPDATA%\gm-console` on
+   Windows, `$XDG_CONFIG_HOME/gm-console` or `~/.config/gm-console` elsewhere.
+3. Otherwise next to `server.mjs`, as before (e.g. `/opt/gm-console/relay`).
+
+**Upgrading an existing relay needs nothing.** On the first start of the new version,
+files found next to `server.mjs` are moved into the chosen folder (copied, then the old
+copy deleted; the log says `moved … -> …`), and a stale `bootstrap-code.txt` is deleted.
+The master token and paired tablets carry over, so the GM module and the tablets keep
+working. If the folder already has a file of that name it wins and the old copy is only
+reported. If the per-user folder cannot be created (e.g. a service user without a home),
+the relay keeps running from the old spot and logs a `WARNING`; set `GMC_STATE_DIR` then.
+With `GMC_STATE_DIR` set explicitly, a failed move stops the relay instead.
+
+On redeploy: run the relay as the same user as before (the per-user folder belongs to that
+user), check the start log for `moved` or `WARNING`, and if the relay ever ran from inside
+the Data folder, make sure no `secrets.json`/`devices.json` is left under
+`<FoundryData>/modules/gm-console/relay/`. A token that was reachable there may already be
+copied: rotate the master token and revoke and re-pair the tablets. Replacing the module
+folder on update no longer loses the pairing, since the state is not in it.
 
 ## Wire up the GM side
 
@@ -69,7 +100,8 @@ tablet and type the code.
 
 The tablet gets its **own** long-lived token, stored in `localStorage` and listed in the
 pairing window so it can be revoked individually. The master token stays in the GM's
-browser. Paired devices persist in `devices.json` next to `server.mjs`.
+browser. Paired devices persist in `devices.json` in the relay's state folder (see
+[Where the relay keeps its state](#where-the-relay-keeps-its-state)).
 
 ### Roles
 
@@ -165,7 +197,7 @@ What it deliberately does **not** contain:
 
 ### How it stays bounded
 
-`action-log.jsonl`, next to `server.mjs`, is one JSON object per line, and it is **capped at
+`action-log.jsonl`, in the state folder, is one JSON object per line, and it is **capped at
 the newest 300 entries** — tens of kilobytes, forever. The ring in memory is the whole
 retention policy: the file is only ever a dump of it, written through the same serialised
 atomic `rename` the device list uses (coalesced to at most one write per 250 ms, so a burst
@@ -195,7 +227,7 @@ rest is kept. JSON Lines is chosen precisely so one bad line can be.
 | `POST` | `/api/layout?token=` | tablet | `{groups:[…]}` → forwarded to one GM to persist. |
 | `GET` | `/api/master/code` | GM | The bootstrap code, but only while `GMC_OPEN_CLAIM` is set; 403 otherwise, 409 once claimed. No CORS headers, so it cannot be read cross-origin. |
 | `POST` | `/api/master/claim` | GM | `{code}` → the generated master token. Exists only while the relay is unclaimed; single use. Answers cross-origin, because the Foundry tab is on a different origin than the relay and has to read the token — knowledge of the one-time code is the credential here, and withholding the header would not stop a hostile POST anyway, only the legitimate reply. |
-| `POST` | `/api/master/rotate?token=` | GM | Issue a new master token and drop open GM streams. 409 while `GMC_TOKEN` is set. |
+| `POST` | `/api/master/rotate?token=` | GM | Issue a new master token and drop every stream opened with the old one (GM and pad). 409 while `GMC_TOKEN` is set. |
 | `POST` | `/api/pair/new?token=` | GM | Mint a tablet pairing code. Optional `{role}` — `console` (default) or `viewer`; an unknown one is `400`. |
 | `POST` | `/api/pair/claim` | tablet | `{code, name}` → `{token, id, name, role}`. Unauthenticated by necessity; see below. The role comes from the code, never from this body. |
 | `GET` | `/api/devices?token=` | GM | List paired devices, each with its `role`. |

@@ -23,21 +23,151 @@
  *
  * Env:  PORT (8765), HOST (0.0.0.0), TRUST_PROXY (honour cf-connecting-ip),
  *       GMC_TOKEN (optional: pin the master token and disable rotation),
- *       GMC_OPEN_CLAIM (hand the bootstrap code to any caller — trusted LAN only)
+ *       GMC_OPEN_CLAIM (hand the bootstrap code to any caller — trusted LAN only),
+ *       GMC_STATE_DIR (where secrets.json, devices.json and the action log live)
  */
 
 import http from "node:http";
 import { readFile, writeFile, rename, unlink } from "node:fs/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, renameSync, unlinkSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8765);
 const HOST = process.env.HOST ?? "0.0.0.0";
-const DEVICES_FILE = join(HERE, "devices.json");
-const LOG_FILE = join(HERE, "action-log.jsonl");
+
+/* -------------------------------------------- */
+/*  Where state lives                           */
+/* -------------------------------------------- */
+
+/**
+ * The files that hold credentials or a record of who did what. They used to sit
+ * next to this script — and the documented install copies the whole folder into
+ * <FoundryData>/modules/gm-console/, which Foundry serves as static files to
+ * anyone, with no login. One GET of /modules/gm-console/relay/secrets.json was
+ * the master token, i.e. arbitrary JS in the GM's session.
+ */
+const STATE_FILES = ["secrets.json", "devices.json", "action-log.jsonl"];
+
+/** @param {string} p */
+function isDir(p) {
+  try { return statSync(p).isDirectory(); } catch { return false; }
+}
+
+/**
+ * The Foundry Data directory `dir` sits in, if any: the nearest ancestor (or
+ * `dir` itself) holding modules/, systems/ and worlds/ side by side.
+ * @param {string} dir
+ * @returns {string|null}
+ */
+function foundryDataRoot(dir) {
+  let d = resolve(dir);
+  for ( ;; ) {
+    if ( ["modules", "systems", "worlds"].every(n => isDir(join(d, n))) ) return d;
+    const up = dirname(d);
+    if ( up === d ) return null;
+    d = up;
+  }
+}
+
+/** A per-user folder no web server serves: %APPDATA%\gm-console or ~/.config/gm-console. */
+function userStateDir() {
+  if ( process.platform === "win32" ) {
+    return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "gm-console");
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "gm-console");
+}
+
+/**
+ * Move state files left next to the script into `dir`, once. Each is copied to a
+ * temp name, renamed into place, and only then removed from the old spot, so a
+ * crash at any point leaves at least one whole copy. A file already present in
+ * `dir` wins; the old copy is then only reported, never merged or deleted.
+ * @param {string} dir
+ * @returns {boolean} false if a copy failed (everything copied by this call is undone).
+ */
+function migrateState(dir) {
+  const copied = [];
+  for ( const name of STATE_FILES ) {
+    const from = join(HERE, name);
+    const to = join(dir, name);
+    if ( !statSafe(from) ) continue;
+    if ( statSafe(to) ) {
+      console.warn(`[gm-console] ${from} is an old copy (the live one is ${to}); it is still web-served if this is a Foundry Data folder — delete it`);
+      continue;
+    }
+    const tmp = `${to}.${process.pid}.tmp`;
+    try {
+      copyFileSync(from, tmp);
+      renameSync(tmp, to);
+      copied.push([from, to]);
+    } catch ( err ) {
+      console.warn(`[gm-console] could not move ${name} to ${dir}: ${err.message}`);
+      try { unlinkSync(tmp); } catch {}
+      for ( const [, f] of copied ) try { unlinkSync(f); } catch {}
+      return false;
+    }
+  }
+  for ( const [from, to] of copied ) {
+    try {
+      unlinkSync(from);
+      console.log(`[gm-console] moved ${from} -> ${to}`);
+    } catch ( err ) {
+      console.warn(`[gm-console] copied ${from} to ${to} but could not delete the old one (${err.message}) — delete it by hand, it may be web-served`);
+    }
+  }
+  // A bootstrap code from an earlier, unclaimed run is stale either way (a new
+  // one is minted on every unclaimed start); do not leave it web-served.
+  try { unlinkSync(join(HERE, "bootstrap-code.txt")); } catch {}
+  return true;
+}
+
+/** @param {string} p */
+function statSafe(p) {
+  try { return statSync(p).isFile(); } catch { return false; }
+}
+
+/**
+ * GMC_STATE_DIR when set. Otherwise next to the script, as always — unless the
+ * script runs from inside a Foundry Data folder, where that means web-served; then
+ * a per-user folder, with the old files moved there once. Should that folder be
+ * impossible to create, the relay keeps working from the old spot and says loudly
+ * why it should not.
+ * @returns {string}
+ */
+function chooseStateDir() {
+  const explicit = process.env.GMC_STATE_DIR;
+  if ( explicit ) {
+    const dir = resolve(explicit);
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } catch ( err ) {
+      fatal(`GMC_STATE_DIR ${dir} cannot be created: ${err.message}`);
+    }
+    const data = foundryDataRoot(dir);
+    if ( data ) console.warn(`[gm-console] WARNING: GMC_STATE_DIR ${dir} is inside the Foundry Data folder ${data}, which Foundry serves to anyone — the master token can be downloaded from there`);
+    if ( dir !== resolve(HERE) ) migrateState(dir) || fatal(`could not move the relay's state into GMC_STATE_DIR ${dir}`);
+    return dir;
+  }
+  const data = foundryDataRoot(HERE);
+  if ( !data ) return HERE;
+  const dir = userStateDir();
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if ( migrateState(dir) ) return dir;
+  } catch ( err ) {
+    console.warn(`[gm-console] could not create ${dir}: ${err.message}`);
+  }
+  console.warn(`[gm-console] WARNING: keeping secrets.json and devices.json in ${HERE}, inside the Foundry Data folder ${data}, which Foundry serves to anyone. Set GMC_STATE_DIR to a folder outside it.`);
+  return HERE;
+}
+
+const STATE_DIR = chooseStateDir();
+const DEVICES_FILE = join(STATE_DIR, "devices.json");
+const LOG_FILE = join(STATE_DIR, "action-log.jsonl");
 /** Set only when a proxy in front of us rewrites the client-IP header. */
 const TRUST_PROXY = ["1", "true", "yes"].includes(String(process.env.TRUST_PROXY ?? "").toLowerCase());
 /**
@@ -101,7 +231,7 @@ const LOG_TEXT_MAX = 200;
  */
 const LOG_FLUSH_MS = 250;
 
-const SECRETS_FILE = join(HERE, "secrets.json");
+const SECRETS_FILE = join(STATE_DIR, "secrets.json");
 /** When GMC_TOKEN is set it wins and rotation is refused — the env is the source of truth. */
 const ENV_PINNED = !!process.env.GMC_TOKEN;
 
@@ -154,7 +284,7 @@ if ( !TOKEN ) {
  * One-time code that trades for the master token. Only minted when no master
  * exists, so a claimed relay cannot be hijacked by someone reading the console.
  */
-const CODE_FILE = join(HERE, "bootstrap-code.txt");
+const CODE_FILE = join(STATE_DIR, "bootstrap-code.txt");
 
 let bootstrapCode = "";
 if ( !TOKEN ) {
@@ -1355,6 +1485,7 @@ const server = http.createServer(async (req, res) => {
     if ( !(await saveSecrets(next)) ) {
       return sendJson(res, 500, { error: "could not save the new master token on the relay; the current one stays valid" });
     }
+    const old = new Set([TOKEN]);
     TOKEN = next;
     console.log("[gm-console] master token rotated");
     // Every GM stream still open is authenticated with the old value; drop them
@@ -1365,6 +1496,14 @@ const server = http.createServer(async (req, res) => {
       // Its result would come back under the old token and be refused anyway.
       failPendingFor(gmRes, "master token rotated");
     }
+    // A pad stream opened with the old master token (no role=gm) is in `pads`,
+    // not `gms`, and would otherwise go on receiving every state push — and
+    // rotation is exactly the remedy for a leaked master token. Close it the way
+    // revoke closes a device's streams, and forget its in-flight calls.
+    dropStreamsFor(old);
+    for ( const [key, p] of pending ) if ( old.has(p.token) ) pending.delete(key);
+    emit(pads.keys(), "presence", presence());
+    emit(gms, "presence", presence());
     return sendJson(res, 200, { token: TOKEN });
   }
 
