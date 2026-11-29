@@ -158,6 +158,19 @@ lands green or red, and the toast reports what the macro actually did — roll t
 output, or the error message. The header shows the real round-trip latency, refreshed by a
 silent probe every 20 seconds.
 
+### More than one GM tab
+
+Every open GM tab connects, and macros go to the newest. The relay keeps at most four GM
+streams; when a fifth connects it sends the oldest an `evicted` event and closes it. The
+module then stops retrying in that tab (no notification, one console line) and takes the
+link back only when the GM returns to that tab or changes a connection setting. Switching
+the console off, changing the relay address or the token in one tab now reconnects every
+other tab of the same browser profile as well.
+
+**Upgrading:** redeploy the relay (`server.mjs`) and update the module; there
+is no data to migrate and nothing to set. Either half works with the old other half: an old
+module ignores `evicted` and keeps its old retry behaviour, and an old relay never sends it.
+
 ### When the GM drops
 
 The board dims. Taps are queued rather than lost, the header shows `⏳ n`, and the queue
@@ -194,6 +207,10 @@ What it deliberately does **not** contain:
   200 characters.
 - **No probes.** Every tablet probes latency every 20 seconds. Logging that — successes or
   refusals — would push every real fire out of the ring within minutes.
+- **No read-only console commands.** `!sounds`, `!conds`, `!feed` and `!combat` only answer
+  the asking tablet and change nothing; the combat sheet asks `!combat` on every state
+  frame while a hidden combatant is shown, so logging them would flood the ring the same
+  way. Commands that change something (`!scene`, `!play`, `!hp`, `!turn`, …) are logged.
 
 ### How it stays bounded
 

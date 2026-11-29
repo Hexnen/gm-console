@@ -221,6 +221,27 @@ const MAX_STREAM_BACKLOG = 1_000_000;
  * cannot grow past roughly this many lines however long the relay runs.
  */
 const LOG_MAX = 300;
+/**
+ * Console commands that only *read* (they answer the asking tablet and change
+ * nothing in the world). The tablet asks some of them on every state frame — the
+ * hidden-combatant fill-in does, while the combat sheet is open — so logging them
+ * like a macro run would push every real fire, pairing and revoke out of the ring
+ * within minutes, the same reason probes stay out. Names as the tablet sends them:
+ * "!" + name, then "?" + JSON. Anything that writes is not on this list.
+ */
+const QUIET_COMMANDS = new Set(["!sounds", "!conds", "!feed", "!combat"]);
+
+/**
+ * Is this fire a read-only console command that stays out of the action log?
+ * @param {unknown} macroId
+ * @returns {boolean}
+ */
+function isQuietCommand(macroId) {
+  if ( typeof macroId !== "string" ) return false;
+  const sep = macroId.indexOf("?");
+  return QUIET_COMMANDS.has((sep < 0) ? macroId : macroId.slice(0, sep));
+}
+
 /** Hard cap on `GET /api/log?limit=`, and its default when the caller omits it. */
 const LOG_LIMIT_DEFAULT = 100;
 /** Result text is arbitrary macro output; keep a useful prefix, never the whole thing. */
@@ -1068,6 +1089,11 @@ function capGmStreams() {
   while ( gms.size > MAX_STREAMS_PER_TOKEN ) {
     const oldest = gms.values().next().value;
     gms.delete(oldest);
+    // Say why before closing. Without it the module sees a plain stream error,
+    // retries, comes back as the newest stream and evicts the next oldest, so
+    // more tabs than the cap rotate forever. A module that knows this event stops
+    // retrying; an older one ignores it.
+    emit([oldest], "evicted", {});
     oldest.end();
     failPendingFor(oldest, "replaced by a newer GM stream");
   }
@@ -1633,10 +1659,14 @@ const server = http.createServer(async (req, res) => {
     // Which GM stream this went to, so that if that stream is dropped the tablet
     // is told now instead of waiting out PENDING_TTL_MS. Held only as a routing
     // key, the same way `token` is.
-    pending.set(internalId, { clientReqId, token, at: Date.now(), macroId, probe, actor, gm });
+    // `quiet` is the pending entry's "keep out of the log" flag, which probes and
+    // layout saves already use; it does not change which SSE event goes out.
+    const quiet = probe || isQuietCommand(body?.macroId);
+    pending.set(internalId, { clientReqId, token, at: Date.now(), macroId, probe: quiet, actor, gm });
     // Probes run every 20 s per tablet and did nothing by definition; logging
-    // them would push every real fire out of the ring within minutes.
-    if ( !probe ) logEvent({ event: "fire", ...actor, macroId });
+    // them would push every real fire out of the ring within minutes. Read-only
+    // console commands (QUIET_COMMANDS) are kept out for the same reason.
+    if ( !quiet ) logEvent({ event: "fire", ...actor, macroId });
     emit([gm], probe ? "probe" : "fire", {
       reqId: internalId,
       macroId: body?.macroId ?? null,

@@ -235,6 +235,14 @@ let abandonNote = null;
  * of the live one — two streams, so one tap on the tablet runs the macro twice.
  */
 let epoch = 0;
+/**
+ * Set when the relay closed this tab's stream on purpose because a newer GM tab
+ * took its place (the relay caps GM streams per token). A parked tab does not
+ * retry: with more tabs than the cap, retrying made each evicted tab come back as
+ * the newest and evict the next, round and round. It comes back by reconnect()
+ * (a settings change) or when the GM returns to this tab.
+ */
+let parked = false;
 
 /* -------------------------------------------- */
 /*  Settings                                    */
@@ -506,9 +514,24 @@ Hooks.once("ready", () => {
   // one is even written. The storage event fires in every *other* tab, so it is the
   // one place this tab learns of the new credential; never in the writing tab, so it
   // does not double that tab's own reconnect.
+  //
+  // The same holds for the other two connection settings: switching the console
+  // off, or pointing it at another relay, in one tab must take every other tab of
+  // the profile with it, or those tabs keep running taps they can no longer
+  // answer. A null key is localStorage.clear().
+  const linkKeys = ["relayUrl", "token", "enabled"].map(key => `${MODULE_ID}.${key}`);
   window.addEventListener("storage", event => {
-    if ( event.key === `${MODULE_ID}.token` ) reconnect();
+    if ( (event.key === null) || linkKeys.includes(event.key) ) reconnect();
   });
+
+  // A tab the relay parked for a newer one takes the link back when the GM
+  // returns to it. Only on the GM's own action, so tabs cannot evict each other
+  // in a loop.
+  const unpark = () => {
+    if ( parked && (document.visibilityState === "visible") ) reconnect();
+  };
+  document.addEventListener("visibilitychange", unpark);
+  window.addEventListener("focus", unpark);
 
   reconnect();
 });
@@ -3182,6 +3205,7 @@ export function disconnect() {
 export function reconnect() {
   if ( !game.user?.isGM ) return;
   disconnect();
+  parked = false;
   retryDelay = 2000;
   lastPayload = "";
   // A new publishing session. The relay may be a different process than the one
@@ -3217,6 +3241,19 @@ function connect() {
   const es = new EventSource(`${cfg.base}/api/events?role=gm&token=${encodeURIComponent(cfg.token)}`
     + `&gen=${encodeURIComponent(pushGen)}`);
   stream = es;
+  /** The relay said it is closing this stream for a newer GM tab. */
+  let evicted = false;
+
+  // Another tab of this profile may have switched the console off or pointed it
+  // at another relay. Its storage event normally reconnects this tab first; this
+  // covers a request that arrives before that, so a stream opened with settings
+  // that no longer hold never runs anything it could not report back.
+  const outdated = () => {
+    const now = config();
+    if ( now && (now.base === cfg.base) && (now.token === cfg.token) ) return false;
+    reconnect();
+    return true;
+  };
 
   es.addEventListener("open", () => {
     retryDelay = 2000;
@@ -3233,6 +3270,7 @@ function connect() {
   });
 
   es.addEventListener("fire", event => {
+    if ( outdated() ) return;
     const data = parse(event);
     if ( !data ) return;
     const reqId = String(data.reqId);
@@ -3250,11 +3288,13 @@ function connect() {
 
   // Latency probe: answer immediately, run nothing.
   es.addEventListener("probe", event => {
+    if ( outdated() ) return;
     const data = parse(event);
     if ( data ) postResult(String(data.reqId), { ok: true, probe: true });
   });
 
   es.addEventListener("layout", event => {
+    if ( outdated() ) return;
     const data = parse(event);
     // Report instead of swallowing: a rejected layout means the tablet's save
     // silently did nothing, and the GM is the only one who can see why.
@@ -3275,11 +3315,21 @@ function connect() {
     if ( data ) Hooks.callAll("gmConsoleDevices", data.devices ?? []);
   });
 
+  // Sent by a relay that is about to close this stream because a newer GM tab
+  // connected over the cap. An older relay never sends it and keeps the old
+  // retrying behaviour.
+  es.addEventListener("evicted", () => { evicted = true; });
+
   es.addEventListener("error", () => {
     // A stream that has already been superseded must not restart anything.
     if ( stream !== es ) return;
     closeStream();
     clearTimeout(retryTimer);
+    if ( evicted ) {
+      parked = true;
+      console.log(`${MODULE_ID} | a newer GM tab took over the relay link; this tab reconnects when you return to it`);
+      return;
+    }
     verifyThenRetry(generation);
   });
 }
