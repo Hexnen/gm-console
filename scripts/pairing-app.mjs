@@ -8,6 +8,7 @@
  */
 
 import qrcode from "./qrcode.mjs";
+import { relayFetch } from "./relay-fetch.mjs";
 import {
   MODULE_ID,
   DEFAULT_KEY,
@@ -29,19 +30,12 @@ import {
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 /**
- * Escape text for interpolation into a DialogV2 content string.
- *
- * Local rather than foundry.utils.escapeHTML so the window keeps working on the
- * whole declared compatibility range, and because board names come from an
- * imported file — the one place in this module where markup could ride in.
+ * Escape text for interpolation into a DialogV2 content string (board names come
+ * from an imported file — the one place in this module where markup could ride in).
  * @param {unknown} value
  * @returns {string}
  */
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, c => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  })[c]);
-}
+const escapeHtml = value => foundry.utils.escapeHTML(String(value));
 
 /**
  * The two roles the relay knows (relay/server.mjs ROLE_CAPS), in the order they
@@ -577,7 +571,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     try {
-      const res = await fetch(`${cfg.base}/api/ping?token=${encodeURIComponent(cfg.token)}`, { cache: "no-store" });
+      const res = await relayFetch(cfg, "/api/ping", { cache: "no-store" });
       if ( !res.ok ) {
         this.#auth = "bad";
         return;
@@ -604,7 +598,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     this.#codeState = "unknown";
     if ( !cfg ) return;
     try {
-      const res = await fetch(`${cfg.base}/api/master/code`, { cache: "no-store" });
+      const res = await relayFetch(cfg, "/api/master/code", { cache: "no-store" }, { token: false });
       // Tell the two refusals apart, because they need opposite advice.
       // 409 "already claimed" (relay/server.mjs:332) means the relay has a master
       // token and mints no code at all — bootstrap-code.txt still holds the spent
@@ -631,7 +625,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     if ( !cfg?.token ) return;
     this.#error = "";
     try {
-      const res = await fetch(`${cfg.base}/api/pair/new?token=${encodeURIComponent(cfg.token)}`, {
+      const res = await relayFetch(cfg, "/api/pair/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // The role belongs to the code: the tablet claims it and is stuck with
@@ -659,10 +653,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const cfg = relayConfig();
     if ( !cfg?.token ) return;
     try {
-      const res = await fetch(
-        `${cfg.base}/api/log?token=${encodeURIComponent(cfg.token)}&limit=${LOG_FETCH}`,
-        { cache: "no-store" }
-      );
+      const res = await relayFetch(cfg, "/api/log", { cache: "no-store" }, { limit: LOG_FETCH });
       // A refusal is plain text ("bad token"), not JSON, so the status is the
       // only thing safe to read off it.
       if ( !res.ok ) throw new Error(`relay said ${res.status}`);
@@ -686,7 +677,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     const cfg = relayConfig();
     if ( !cfg?.token ) return;
     try {
-      const res = await fetch(`${cfg.base}/api/devices?token=${encodeURIComponent(cfg.token)}`, { cache: "no-store" });
+      const res = await relayFetch(cfg, "/api/devices", { cache: "no-store" });
       if ( !res.ok ) throw new Error(`relay said ${res.status}`);
       const data = await res.json();
       this.#devices = data.devices ?? [];
@@ -745,11 +736,11 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
       return this.render();
     }
     try {
-      const res = await fetch(`${cfg.base}/api/master/claim`, {
+      const res = await relayFetch(cfg, "/api/master/claim", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code })
-      });
+      }, { token: false });
       const data = await res.json().catch(() => ({}));
       if ( !res.ok ) throw new Error(data.error ?? `relay said ${res.status}`);
       // Writing the setting is what reconnects the module — see the note above.
@@ -778,7 +769,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
 
     this.#error = this.#notice = "";
     try {
-      const res = await fetch(`${cfg.base}/api/master/rotate?token=${encodeURIComponent(cfg.token)}`, {
+      const res = await relayFetch(cfg, "/api/master/rotate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}"
@@ -886,7 +877,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // first one's answer and the list would settle on whichever replied last.
     select.disabled = true;
     try {
-      const res = await fetch(`${cfg.base}/api/devices/role?token=${encodeURIComponent(cfg.token)}`, {
+      const res = await relayFetch(cfg, "/api/devices/role", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, role: select.value })
@@ -917,7 +908,7 @@ export class PairingApp extends HandlebarsApplicationMixin(ApplicationV2) {
     // device list that no longer has the tablet in it.
     this.#error = this.#notice = "";
     try {
-      const res = await fetch(`${cfg.base}/api/devices/revoke?token=${encodeURIComponent(cfg.token)}`, {
+      const res = await relayFetch(cfg, "/api/devices/revoke", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id })

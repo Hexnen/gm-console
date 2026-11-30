@@ -8,6 +8,7 @@
  */
 
 import { PairingApp } from "./pairing-app.mjs";
+import { relayFetch } from "./relay-fetch.mjs";
 import {
   MAX_KEY,
   MAX_LABEL,
@@ -2806,7 +2807,7 @@ async function postResult(reqId, payload) {
   const cfg = config();
   if ( !cfg ) return;
   try {
-    const res = await fetch(`${cfg.base}/api/result?token=${encodeURIComponent(cfg.token)}`, {
+    const res = await relayFetch(cfg, "/api/result", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reqId, ...payload })
@@ -3142,7 +3143,7 @@ async function sendState(force) {
 
   try {
     const signal = AbortSignal.timeout(STATE_PUSH_TIMEOUT_MS);
-    const res = await fetch(`${cfg.base}/api/state?token=${encodeURIComponent(cfg.token)}`, {
+    const res = await relayFetch(cfg, "/api/state", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
@@ -3345,7 +3346,7 @@ async function verifyThenRetry(generation) {
   const cfg = config();
   if ( !cfg ) return;
   try {
-    const res = await fetch(`${cfg.base}/api/ping?token=${encodeURIComponent(cfg.token)}`, { cache: "no-store" });
+    const res = await relayFetch(cfg, "/api/ping", { cache: "no-store" });
     // Everything below acts on a snapshot of the world taken before the await.
     // If the credential changed meanwhile — the usual case, because rotation
     // kills this stream and only then hands over the new token — this answer is
