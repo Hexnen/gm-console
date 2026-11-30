@@ -1,0 +1,756 @@
+  :root {
+    /* Semantic colours only — every surface value comes from liquid-glass.css. */
+    --accent: #d4a24c;
+    --ok: #4caf7d;
+    --bad: #d05c5c;
+    --wait: #6f9fd8;
+    --muted: color-mix(in srgb, var(--glass-page-fg) 62%, transparent);
+    --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s6: 24px;
+    /* Thumbnails and the tile tools are too small to wear --glass-radius (12px)
+       without looking like lozenges, and three places had each guessed 5px or 7px
+       for themselves. One value, so a 34px thumbnail in the find sheet and a 26px
+       one in the panel are the same corner. */
+    --radius-sm: 7px;
+    /* The floor for anything meant to be hit with a thumb, mid-sentence, at
+       arm's length. Below tablet width the header cannot afford it and drops to
+       40px — see the .iconbtn rule. */
+    --tap: 44px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  /* Author display rules below would otherwise beat the UA rule for [hidden]. */
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0; min-height: 100%;
+    font: 15px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+    overscroll-behavior: none; touch-action: manipulation;
+    user-select: none; -webkit-user-select: none;
+  }
+  body {
+    display: flex; flex-direction: column; height: 100%;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  /* ---------- chrome ---------- */
+
+  header {
+    display: flex; align-items: center; gap: var(--s3);
+    padding: var(--s3) var(--s4); flex: none;
+    margin: var(--s2) var(--s2) 0;
+    border-radius: var(--glass-radius);
+  }
+  #world { font-weight: 600; letter-spacing: .01em; }
+  #status { margin-left: auto; display: flex; align-items: center; gap: var(--s2); color: var(--muted); font-size: 13px; }
+  #dot { width: 9px; height: 9px; border-radius: var(--glass-radius-full); background: var(--bad); transition: background .2s; }
+  #dot.live { background: var(--ok); }
+  #lag { font-variant-numeric: tabular-nums; font-size: 12px; }
+  /* A round trip long enough to be felt. showLag only paints a number once it is
+     worth reading, so when one appears at all it is already news — and past two
+     seconds it is the reason the GM is staring at the tablet. */
+  #lag.slow { color: var(--bad); font-weight: 700; }
+
+  /* The count is a way *into* the queue, not a readout, so it is sized like the
+     controls beside it rather than like #lag: at 24px tall it was the smallest tap
+     target in the header and read as one more status word. The label is generated
+     rather than written into the element because updateQueueBadge() owns the
+     textContent and would wipe any child span. */
+  #queued {
+    display: inline-flex; align-items: center; gap: var(--s1);
+    min-height: 40px; padding: 0 var(--s3);
+    font-size: 13px; font-weight: 700;
+    border-radius: var(--glass-radius-full); color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    /* Outlined, not filled. A solid accent pill made the parked count the loudest
+       thing in the header — louder than the button that opens a fight — and it is
+       not: it is a standing note that something is owed, not a summons. */
+    background: none;
+  }
+  #queued::after { content: " w kolejce"; font-weight: 600; }
+  /* The screen-awake glyph is not painted.
+     It only ever appeared when the wake lock had *succeeded*; when it failed — over
+     http, on an old iOS — it stayed hidden and said nothing at all. So its whole
+     message was "something you never asked for worked", unlabelled, wedged between
+     the two facts in this run that do need reading. The element stays because
+     wantWakeLock() owns its `hidden` flag; only the paint goes. */
+  #wake { display: none; }
+
+  .iconbtn {
+    flex: none; display: grid; place-items: center;
+    width: 40px; height: 40px; padding: 0; font: inherit; font-size: 16px;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+  }
+  /* Full tap size from tablet width up, which is every device this is for. Below it
+     six header controls plus the world name do not fit at 44px, and a header that
+     wraps is worse than one that is 4px tight. */
+  @media (min-width: 700px) {
+    .iconbtn { width: var(--tap); height: var(--tap); }
+    #queued { min-height: var(--tap); }
+  }
+  @media (max-width: 560px) { #queued::after { content: none; } }
+  .iconbtn.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+
+  main { flex: 1; overflow-y: auto; padding: var(--s4) var(--s3) var(--s6); }
+  #grid { display: flex; flex-direction: column; gap: var(--s6); }
+  /* Dimmed, because nothing behind it can act on a tap right now.
+     The board wears this while the GM's tab is away and its taps are merely parked.
+     The control sheets wear the same class for the harder case: their controls are
+     not queueable at all — sendCommand refuses a scene, a playlist or a turn
+     outright (see the note there) — so a bright panel was the console's one
+     outright lie. One class and one value for both, because a second dimming
+     mechanism would be a second thing to learn about one fact.
+     Nothing is made unclickable by it: a control that will be refused still has to
+     be able to say so out loud. And only the controls fade — each sheet's heading,
+     its offline line and its way out stay at full strength, because the reason and
+     the escape are exactly what is left to read. */
+  #grid.stale,
+  .ctrl .stale { opacity: .38; transition: opacity var(--glass-duration) var(--glass-ease); }
+
+  .sect { display: flex; flex-direction: column; gap: var(--s2); }
+  .sect__head { display: flex; align-items: center; gap: var(--s2); padding-left: var(--s1); }
+  .sect__head h2 {
+    margin: 0; flex: 1;
+    font-size: 11px; font-weight: 700; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .sect__head input {
+    flex: 1; min-height: 32px; font: inherit; font-size: 12px; color: var(--glass-page-fg);
+    padding: var(--s1) var(--s2); border-radius: var(--glass-radius);
+    border: 1px solid var(--glass-border);
+    background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+  }
+  /* Deliberately the small button: these sit inline with an 11px section head and
+     have to stay subordinate to it. But 24px was small even for that, and one of
+     them deletes a whole group — so the box grows while the type does not. */
+  .minibtn {
+    flex: none; min-height: 32px; padding: var(--s1) var(--s3); font: inherit; font-size: 11px;
+    border-radius: var(--glass-radius); color: var(--muted);
+  }
+
+  /* Both axes are fixed tracks of the same length, so a row never depends on
+     what happens to be sitting in it. Sizing rows from content collapses any row
+     holding only multi-row tiles, because every tile's content is absolutely
+     positioned — and aspect-ratio does not backfill a spanned track either.
+
+     Leftover width must NOT go to the gaps (justify-content: space-between did
+     that): a 2x1 spans two columns *and the gap between them*, so an inflated
+     gap inflates the tile — 336px wide instead of 240px at a 360px viewport.
+     Instead the gap stays fixed and fitTiles() measures --tile so that a whole
+     number of tracks plus the gaps exactly fills the row. One track is then both
+     the column width and the row height, which makes 1x1 square, 2x1 exactly two
+     columns plus one gap, and 2x2 square, at every width. */
+  #grid { --tile: 116px; }   /* nominal; fitTiles() overrides it per measurement */
+  .tiles {
+    display: grid; gap: var(--s2);
+    grid-template-columns: repeat(auto-fill, var(--tile));
+    grid-auto-rows: var(--tile);
+    justify-content: start;
+    grid-auto-flow: row dense;
+  }
+
+  /* A list with no tiles is 0px tall, so elementFromPoint can never land on it
+     and a group emptied by dragging its last tile out could never be refilled.
+     In edit mode give it one row of real, hit-testable height. */
+  body.editing .tiles:empty { min-height: var(--tile); }
+  body.editing .tiles:empty::after {
+    content: "upuść tu kafelek";
+    grid-column: 1 / -1;
+    display: grid; place-items: center;
+    border: 1px dashed var(--glass-border);
+    border-radius: var(--glass-radius);
+    color: var(--muted); font-size: 12px;
+  }
+
+  /* ---------- tile ---------- */
+
+  .pad {
+    position: relative; display: block; overflow: hidden;
+    height: 100%; padding: 0;
+    border-radius: var(--glass-radius);
+    color: var(--glass-page-fg); font: inherit; text-align: center;
+    transition: transform var(--glass-duration) var(--glass-ease),
+                box-shadow var(--glass-duration) var(--glass-ease);
+  }
+  .pad[data-size="2x1"] { grid-column: span 2; }
+  .pad[data-size="2x2"] { grid-column: span 2; grid-row: span 2; }
+  .pad:active { transform: scale(.96); }
+
+  /* Sticky-hover guard: on a touchscreen :hover latches after a tap and the
+     tile stays lifted, so neutralise the panel tier's hover treatment there. */
+  @media (hover: none) {
+    .liquid-glass--hover:hover {
+      transform: none;
+      background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+    }
+  }
+
+  .pad:focus-visible {
+    outline: none;
+    box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                0 0 0 3px color-mix(in srgb, var(--accent) 85%, transparent);
+  }
+
+  /* Sent, waiting on the GM. Without this a slow round trip is indistinguishable
+     from an instant one — and from a tap that never registered. */
+  .pad.busy { animation: pad-pulse 900ms var(--glass-ease) infinite; }
+  @keyframes pad-pulse {
+    0%, 100% { box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); }
+    50%      { box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                 0 0 0 5px color-mix(in srgb, var(--accent) 48%, transparent); }
+  }
+  /* Past the short bound but still inside the relay's TTL. A macro that opened a
+     Dialog is waiting on a human, which is normal — so this reads as "slow", in
+     a different colour and a much slower rhythm than .busy, and never as .err. */
+  .pad.waiting { animation: pad-wait 2400ms var(--glass-ease) infinite; }
+  @keyframes pad-wait {
+    0%, 100% { box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                 0 0 0 2px color-mix(in srgb, var(--wait) 25%, transparent); }
+    50%      { box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                 0 0 0 5px color-mix(in srgb, var(--wait) 65%, transparent); }
+  }
+  .pad.hit {
+    box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                inset 0 0 0 1px var(--glass-rim-hairline),
+                0 0 0 3px color-mix(in srgb, var(--ok) 80%, transparent);
+  }
+  /* Refused. It and .hit were the same 3px ring in two hues, which is the whole
+     difference between "it ran" and "it did not" resting on colour — unreadable to a
+     red/green eye and marginal for anyone glancing across a dim table. A refusal is
+     also the one of the two the GM has to do something about, so it is heavier, and
+     it washes the tile rather than only outlining it. It keeps the rim .hit keeps,
+     which it had quietly dropped. */
+  .pad.err {
+    box-shadow: var(--glass-shadow), inset 0 1px 0 var(--glass-rim-top),
+                inset 0 0 0 2000px color-mix(in srgb, var(--bad) 22%, transparent),
+                0 0 0 5px color-mix(in srgb, var(--bad) 80%, transparent);
+  }
+  .pad.missing { opacity: .45; }
+
+  .pad img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%; object-fit: cover;
+    pointer-events: none;
+  }
+
+  /* Label band — menu tier. It floats over arbitrary macro artwork, exactly the
+     case the menu tier exists for: the wash keeps names readable no matter how
+     busy the image beneath is. Deliberately no border, so it draws no hard edge
+     across the tile's rim. */
+  .pad .nm {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+    padding: var(--s2) var(--s1) calc(var(--s2) - 1px);
+    font-size: 12px; line-height: 1.2; font-weight: 600;
+    word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--glass-menu-surface) 55%, transparent);
+    box-shadow: inset 0 1px 0 var(--glass-rim-top);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    /* Insurance for the brightest artwork, where a 55% wash alone is marginal. */
+    text-shadow: 0 1px 2px rgba(0,0,0,.55);
+  }
+
+  /* Guarded macro: the hold has to complete before anything fires. */
+  .pad__lock {
+    position: absolute; top: var(--s1); right: var(--s1); z-index: 3;
+    font-size: 11px; color: var(--accent);
+    text-shadow: 0 1px 3px rgba(0,0,0,.9);
+  }
+  .pad__hold {
+    position: absolute; left: 0; bottom: 0; height: 3px; width: 0; z-index: 4;
+    background: var(--accent);
+  }
+  .pad.holding .pad__hold {
+    width: 100%;
+    transition: width var(--hold-ms, 650ms) linear;
+  }
+
+  /* ---------- edit mode ---------- */
+
+  body.editing .pad { touch-action: none; }
+  .pad.dragging { opacity: .5; transform: scale(1.04); z-index: 10; }
+  /* Four rows of tools spread across the tile put the grab handle exactly where the
+     name band is, so in edit mode every tile on the board showed its drag bar
+     printed over its own name — and editing is the one mode where knowing *which*
+     macro you are about to delete, resize or drag is the whole job. Stacked from the
+     top instead, with the bottom band left to the name. */
+  .pad__tools {
+    position: absolute; inset: 0 0 auto; z-index: 5;
+    display: grid; grid-template-columns: 1fr 1fr; align-content: start;
+    gap: 2px; padding: 3px;
+  }
+  /* And the name gives up its second line for the duration, so a long one cannot
+     grow back up under the handle. */
+  body.editing .pad .nm { -webkit-line-clamp: 1; }
+  .pad__tools button {
+    font: inherit; font-size: 11px; font-weight: 700; padding: 4px 0;
+    border-radius: var(--radius-sm); color: var(--glass-page-fg);
+    border: 1px solid var(--glass-border);
+    background: color-mix(in srgb, var(--glass-menu-surface) 78%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+  .pad__tools button.on { color: var(--accent); }
+  /* Both span the row: the star is a statement about the macro rather than one
+     more per-tile switch, and the grab handle needs the width to be grabbable. */
+  .pad__tools .fav { grid-column: span 2; }
+  .pad__tools .grab { grid-column: span 2; cursor: grab; color: var(--muted); }
+
+  #empty { color: var(--muted); text-align: center; padding: 48px 20px; line-height: 1.6; }
+
+  /* ---------- overlays ---------- */
+
+  #toast {
+    position: fixed; left: 50%; bottom: calc(var(--s4) + env(safe-area-inset-bottom));
+    /* Above the modal tier. Every sheet is `inset: 0` at z-index 20 behind a 55%
+       scrim, and the toast declared no z-index at all — so every line raised from
+       inside a sheet painted *underneath* the scrim and its blur: each `fail:`
+       string the panel and the combat sheet have, "MG offline — konsola nie
+       odpowiada", "Podaj ile", "Przytrzymaj, żeby odpalić". A message nobody can
+       read is not a message, and those are the ones raised under pressure. */
+    z-index: 30;
+    transform: translateX(-50%) translateY(20px);
+    max-width: min(560px, 92vw);
+    /* Tight, because the button inside it is a full tap target: the padding is on
+       #toastMsg instead, so a line with no way back keeps the pill it always had. */
+    padding: var(--s1); border-radius: var(--glass-radius-full); font-size: 13px;
+    opacity: 0; pointer-events: none; text-align: center;
+    display: flex; align-items: center; justify-content: center; gap: var(--s2);
+    transition: opacity var(--glass-duration) var(--glass-ease),
+                transform var(--glass-duration) var(--glass-ease);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.bad { color: var(--bad); }
+  #toastMsg { padding: 6px var(--s3); }
+  /* The way back from a destructive tap. The toast itself stays untappable so it
+     can never swallow a tap meant for the board underneath; only this takes
+     pointers, and only while there is something to undo — the rest of the time it
+     is `hidden` and has no hit area at all.
+     Sized and filled like a .cta rather than outlined at 28px: it is the single
+     most time-limited control on the console — seven seconds, at the very bottom
+     edge, aimed for without looking, by a GM who has just realised they were wrong
+     — and it was the smallest thing on the screen. */
+  #toastUndo {
+    flex: none; pointer-events: auto;
+    min-height: var(--tap); padding: 0 var(--s4);
+    font: inherit; font-size: 14px; font-weight: 700;
+    border-radius: var(--glass-radius-full); color: var(--glass-page-fg);
+    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    background: linear-gradient(155deg,
+      color-mix(in srgb, var(--accent) 55%, transparent),
+      color-mix(in srgb, var(--accent) 38%, transparent));
+    box-shadow: inset 0 1px 0 var(--glass-rim-top);
+  }
+
+  /* One modal surface, three sheets: the macro picker, the parameter prompt and
+     the parameter editor. Same tier, same scrim, same escape route — a second
+     look for "the console is asking me something" would be a new surface for no
+     reason. */
+  .overlay {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; flex-direction: column;
+    /* The bottom gutter is the toast's. A bottom-anchored sheet would otherwise end
+       exactly where #toast rises, and the lines that matter most — "Usunięto z
+       kolejki", with its seven-second way back — are raised from inside these
+       sheets. A fixed gutter rather than moving the sheet when a toast appears: a
+       sheet that jumps under a thumb already on its way down is worse than 76px of
+       scrim, and that scrim is a dismiss target within reach besides. */
+    padding: var(--s4) var(--s4) calc(var(--tap) + var(--s4) * 2);
+    background: var(--glass-scrim);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+  /* Anchored to the bottom, not centred.
+     Every sheet is worked one-handed while the GM is mid-sentence, and on an
+     820x1180 portrait tablet `margin: auto` put the action row at y≈620 — the exact
+     middle of the screen, the one place a thumb holding the far edge cannot reach.
+     Bottom-anchoring also gives every sheet its actions in the same place, which a
+     centred sheet cannot: where they landed depended on how many rows it had. */
+  .overlay .sheet {
+    margin: auto auto 0; width: min(720px, 96vw); max-height: 88vh;
+    display: flex; flex-direction: column; gap: var(--s3);
+    padding: var(--s4); border-radius: var(--glass-radius-lg);
+  }
+  .overlay h3 { margin: 0; font-size: 14px; }
+  /* A section heading and an empty-list notice inside a sheet. Both were scoped to
+     #picker while sectionRow() and noticeRow() build them for the panel and the
+     queue too — so "Sceny", "Dźwięk" and "Playlisty" painted as plain 15px body
+     text, indistinguishable from the row labels underneath them, while the identical
+     component two sheets away was 11px uppercase muted. Same builder, same look. */
+  .overlay .grp {
+    padding: var(--s3) var(--s2) var(--s1);
+    font-size: 11px; font-weight: 700; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--muted);
+  }
+  .overlay .none { padding: var(--s3) var(--s2); color: var(--muted); font-size: 13px; }
+  /* A connection that is down, said from inside a sheet — see paintOffline.
+     Not .warn: red is what a refused tap and a revoked device wear, and painting
+     "MG offline" the same colour made every sheet look like it had just broken when
+     all that had happened was that a laptop lid went down. --wait is the colour this
+     page already gives to "slow, and normal" — the waiting tile and the whispered
+     message both wear it — and the line itself names the state in words, so nothing
+     here rests on colour alone. */
+  .overlay .note {
+    padding: var(--s2); font-size: 12px;
+    color: color-mix(in srgb, var(--wait) 82%, var(--glass-page-fg));
+  }
+  .overlay .list { overflow-y: auto; display: flex; flex-direction: column; gap: var(--s1); }
+  #picker .row {
+    display: flex; align-items: center; gap: var(--s3);
+    padding: var(--s2); font: inherit; text-align: left;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+    border: 1px solid transparent; background: none;
+  }
+  #picker .row:active { border-color: var(--glass-border); }
+  #picker .row img { width: 34px; height: 34px; object-fit: cover; border-radius: var(--radius-sm); flex: none; }
+
+  /* Find mode. A row stops being "pick this" and becomes "fire this", so it needs
+     the affordances a tile has: a star of its own, the two badges, and the hold
+     bar a guarded macro paints. The row therefore becomes a container of two
+     buttons — one to run, one to star — because a star nested inside the run
+     button would fire the macro on its way to being tapped. */
+  #picker .row { position: relative; overflow: hidden; }
+  /* min-height, not padding: the row it sits in was already 36px tall but only the
+     middle 20 of them fired anything, because this button was exactly as tall as its
+     own text. In find mode that button *is* the macro. */
+  #picker .row .go {
+    flex: 1; min-width: 0; min-height: var(--tap);
+    display: flex; align-items: center; gap: var(--s3);
+    padding: 0; font: inherit; text-align: left; color: inherit;
+    border: 0; background: none;
+  }
+  #picker .row .go > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Same tracking as .ctrl .row .badge: it is the same badge, and .1em against .06em
+     was two different components for one job. */
+  #picker .row .badge { flex: none; font-size: 11px; color: var(--accent); letter-spacing: .06em; }
+  #picker .row .star {
+    flex: none; width: var(--tap); height: var(--tap); padding: 0; font: inherit; font-size: 17px;
+    border: 0; background: none; color: var(--muted);
+    border-radius: var(--glass-radius);
+  }
+  #picker .row .star.on { color: var(--accent); }
+  /* Same three pixels, same colour and same timing as .pad__hold, so a guarded
+     macro looks identical whether it is held on the board or in this sheet. */
+  #picker .row .hold {
+    position: absolute; left: 0; bottom: 0; height: 3px; width: 0;
+    background: var(--accent);
+  }
+  #picker .row.holding .hold { width: 100%; transition: width var(--hold-ms, 650ms) linear; }
+
+  /* ---------- control sheets: scenes + audio, and combat ---------- */
+
+  /* Sheets on the picker's modal tier, and deliberately not a new kind of surface:
+     the same question shape the picker asks ("which one?") with the same scrim,
+     the same escape route and the same row rhythm. Only the rules that are
+     genuinely new to them live here.
+
+     `.ctrl` rather than `#panel`, because the combat sheet is the same family and
+     the alternative was a second copy of every rule below drifting away from this
+     one. Both overlays carry the class; nothing else does. */
+  .ctrl .row {
+    display: flex; align-items: center; gap: var(--s2);
+    position: relative; overflow: hidden;
+    padding: var(--s2); border-radius: var(--glass-radius);
+    border: 1px solid transparent;
+  }
+  .ctrl .row.on { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  /* See #picker .row .go: the same 20px live band inside a taller row, on the sheets
+     where the row is a scene to activate or a combatant to open. */
+  .ctrl .row .go {
+    flex: 1; min-width: 0; min-height: var(--tap);
+    display: flex; align-items: center; gap: var(--s2);
+    padding: 0; font: inherit; text-align: left; color: inherit;
+    border: 0; background: none;
+  }
+  .ctrl .row .go > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ctrl .row .badge { flex: none; font-size: 11px; color: var(--accent); letter-spacing: .06em; }
+  .ctrl .row .sub { flex: none; font-size: 11px; color: var(--muted); }
+  .ctrl .row img { width: 46px; height: 26px; object-fit: cover; border-radius: var(--radius-sm); flex: none; }
+  /* A parked tap, read left to right: its place in the queue, what it is, and what
+     it is carrying. The label used to take all the slack, which pushed "dmg = 5" to
+     the far right edge beside the ✕ — 560px from the name it belongs to, reading as
+     a caption for the delete button rather than as part of the tap. */
+  .ctrl .row.queued .t {
+    flex: 0 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ctrl .row.queued .act { margin-left: auto; }
+  /* A question that will not be answered now. It is a failure, and it was the only
+     failure on these sheets set in plain body white — so a panel that had given up
+     looked exactly like one still working. */
+  .ctrl .row.failed .t { color: var(--bad); }
+  /* The one control on this console that nothing puts back. It sat in the same body
+     white as a combatant's name, at the foot of the list, reading as a caption
+     rather than as the most dangerous thing on the sheet worked most often. */
+  .ctrl .row.danger { border-color: color-mix(in srgb, var(--bad) 32%, transparent); }
+  .ctrl .row.danger .t { color: var(--bad); font-weight: 600; }
+  /* Identical three pixels to .pad__hold and the find sheet's bar, because it is
+     the same gesture meaning the same thing. */
+  .ctrl .row .hold {
+    position: absolute; left: 0; bottom: 0; height: 3px; width: 0;
+    background: var(--accent);
+  }
+  .ctrl .row.holding .hold { width: 100%; transition: width var(--hold-ms, 650ms) linear; }
+  /* Turn arrows, play/stop, the ✕ that drops a parked tap: every one of them is
+     aimed for one-handed, mid-sentence, without looking down. At 34x32 they were the
+     densest cluster of under-size targets on the console. */
+  .ctrl .row .act {
+    flex: none; min-width: var(--tap); height: var(--tap); padding: 0 var(--s2);
+    font: inherit; font-size: 13px; color: var(--glass-page-fg);
+    border-radius: var(--glass-radius); border: 1px solid var(--glass-border);
+    background: color-mix(in srgb, var(--glass-menu-surface) 70%, transparent);
+  }
+  .ctrl .row .act.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .ctrl .row .act[disabled] { opacity: .35; }
+  .ctrl select.mini {
+    flex: none; width: 5.6em; height: var(--tap); padding: 0 var(--s2); font: inherit; font-size: 12px;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+    border: 1px solid var(--glass-border); appearance: none; background-image: none;
+    background: color-mix(in srgb, var(--glass-menu-surface) 70%, transparent);
+  }
+  .ctrl select.mini option { background: #16161a; color: #f2f2f4; }
+
+  /* A slider row is its own line: at 360px a name, three buttons and a track do
+     not fit, and a volume control squeezed to 40px is a control nobody can hit. */
+  .ctrl .vol {
+    display: flex; align-items: center; gap: var(--s2);
+    padding: 0 var(--s2) var(--s2);
+  }
+  .ctrl .vol label { flex: none; font-size: 11px; color: var(--muted); min-width: 5.5em; }
+  .ctrl .vol output { flex: none; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 3em; text-align: right; }
+  /* The thumb is a ~16px dot; the height is the band a finger may land in and miss
+     by. At 28px a volume nudge mid-scene was a two-attempt gesture. */
+  .ctrl input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); height: var(--tap); }
+  /* Tracks belonging to an expanded playlist, and the damage and condition
+     controls belonging to an expanded combatant: indented so the nesting is
+     legible without a second container tier.
+     The indent alone was not enough. At a 4px list gap an open combatant's chips and
+     hit-point row sat exactly as close to the *next* combatant as to their own, so
+     the eye had nothing to tell it where one owner ended. The rule is the thread
+     back up to the row they hang from. */
+  .ctrl .track, .ctrl .chips {
+    margin-left: var(--s3);
+    border-left: 2px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .ctrl .track { padding-left: var(--s3); }
+  .ctrl .warn { padding: var(--s2); color: var(--bad); font-size: 12px; }
+
+  /* ---------- combat ---------- */
+
+  /* Initiative and hit points are numbers read at a glance across a table, so both
+     are tabular: a column that jitters as 7 becomes 11 is a column nobody scans. */
+  .ctrl .num { flex: none; min-width: 2.2em; text-align: right; font-size: 12px;
+               font-variant-numeric: tabular-nums; color: var(--muted); }
+  .ctrl .hp { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+  /* A third left is the last moment anyone wants to be told, and zero is not a
+     warning any more — it is the thing itself. */
+  .ctrl .hp.low { color: var(--accent); }
+  .ctrl .hp.out { color: var(--bad); font-weight: 700; }
+  /* Down, or hidden from the players. Still listed — the GM is running them — but
+     not competing with the row whose turn it is. */
+  .ctrl .row.dim { opacity: .55; }
+
+  /* One condition. A chip rather than a row: a combatant may carry six of them and
+     six rows would push the turn order off a phone-sized sheet. */
+  .ctrl .chips {
+    display: flex; flex-wrap: wrap; gap: var(--s2);
+    padding: var(--s1) var(--s2) var(--s2) var(--s3);
+  }
+  /* Toggled mid-fight, one-handed, with six of them in a row: an 11px chip in 4px of
+     padding was a 22px target sitting under the thumb's own width. Short of the 44px
+     the rest of the console now keeps, and knowingly: a combatant may carry six
+     conditions and the catalogue adds thirty more, so full-size chips would push the
+     turn order off the sheet — which is the thing this sheet exists to show. */
+  .ctrl .chip {
+    display: inline-flex; align-items: center; min-height: 38px;
+    font: inherit; font-size: 12px; padding: 0 var(--s3);
+    border-radius: var(--glass-radius-full); color: var(--muted);
+    border: 1px solid var(--glass-border);
+    background: color-mix(in srgb, var(--glass-menu-surface) 70%, transparent);
+  }
+  .ctrl .chip.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+  .ctrl .chip[disabled] { opacity: .35; }
+  /* The way out of a catalogue that never arrived — see the conditions strip. It is
+     a failure *and* a retry, so it wears the failure colour and drops the muting
+     that made it read as one more inactive condition. */
+  .ctrl .chip.retry {
+    color: var(--bad); font-weight: 600;
+    border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  }
+
+  /* The amount a tap of "obrażenia" or "leczenie" applies. It is the guard on
+     those two buttons — see applyHp in the script — so it is a real field, big
+     enough to hit and to read, not a stepper hidden in a corner. */
+  .ctrl .amount {
+    flex: none; width: 4.6em; height: var(--tap); padding: 0 var(--s2);
+    font: inherit; font-size: 14px; text-align: center;
+    font-variant-numeric: tabular-nums;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+    border: 1px solid var(--glass-border);
+    background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+  }
+  .ctrl .amount.bad { border-color: var(--bad); }
+  /* The two verbs get room; the sheet is used one-handed mid-sentence. */
+  .ctrl .row .act.wide { flex: 1; min-width: 0; }
+
+  /* ---------- chat feed ---------- */
+
+  /* The one sheet on this tier that is read rather than worked, so its rows are
+     the one place the row rhythm changes: a message is two or three short lines,
+     not a name and a control. It keeps the sheet, the scrim and the escape route,
+     which is what makes it the same place. */
+  .ctrl .msg {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: var(--s2); border-radius: var(--glass-radius);
+    border: 1px solid transparent;
+  }
+  /* A message's own lines sit 2px apart; on the shared .list gap the next speaker sat
+     4px away. Two things that close read as one paragraph, and a feed skimmed at
+     arm's length has to break at the speaker. */
+  #feedList { gap: var(--s3); }
+  /* Whose line it is, and when. The time is pushed to the far edge so a column of
+     them lines up down the sheet and can be skipped by the eye. */
+  .ctrl .msg__head { display: flex; align-items: baseline; gap: var(--s2); }
+  .ctrl .msg__who {
+    font-size: 12px; font-weight: 600;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ctrl .msg__at {
+    flex: none; margin-left: auto; font-size: 11px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  /* The roll's own label — "Atak mieczem" — which on a dice message is the useful
+     half, the content being Foundry's rendered tooltip. So it is the brighter of
+     the two. */
+  .ctrl .msg__flavor { font-size: 12px; }
+  /* `anywhere`, because a message body is whatever a player typed and one
+     150-character word must wrap rather than widen the sheet past the screen. */
+  .ctrl .msg__text { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  /* A private message the GM revealed on their own device. Still marked, because it
+     is on a screen at a table and "not for everyone" has to survive being shown. */
+  .ctrl .msg.secret { border-color: color-mix(in srgb, var(--wait) 40%, transparent); }
+  .ctrl .msg.hidden .msg__text { font-style: italic; opacity: .7; }
+
+  /* One roll. The total is the number somebody is waiting for across a table, so it
+     is the only thing on this sheet allowed to be large. */
+  .ctrl .roll { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--s2); }
+  .ctrl .roll__total {
+    font-size: 19px; font-weight: 700; color: var(--accent);
+    font-variant-numeric: tabular-nums; line-height: 1.1;
+  }
+  .ctrl .roll__formula { font-size: 11px; color: var(--muted); }
+  .ctrl .roll__dice { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  /* Each die as it landed. Struck through when Foundry itself struck it — a die
+     dropped by a keep-highest, or rerolled — because "18, 4" and "18, ~~4~~" are
+     different rolls and the difference is the whole argument. */
+  .ctrl .die {
+    font-size: 11px; padding: 1px 7px; color: var(--muted);
+    border-radius: var(--glass-radius-full); border: 1px solid var(--glass-border);
+    font-variant-numeric: tabular-nums;
+  }
+  .ctrl .die.drop { opacity: .45; text-decoration: line-through; }
+
+  /* Unread messages, on the header button. Same pill as #queued, because it means
+     the same kind of thing: a small number of things waiting for the GM. */
+  #feedBtn { position: relative; }
+  #feedNew {
+    position: absolute; top: -4px; right: -4px;
+    min-width: 17px; padding: 0 4px; font-size: 10px; font-weight: 700; line-height: 17px;
+    text-align: center; border-radius: var(--glass-radius-full);
+    color: var(--glass-page-fg);
+    background: var(--accent);
+  }
+
+  input.field {
+    padding: var(--s3) var(--s4); font: inherit;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+    border: 1px solid var(--glass-border);
+    background: linear-gradient(180deg, var(--glass-tint-top), var(--glass-tint-bottom));
+    box-shadow: inset 0 1px 0 var(--glass-rim-top);
+    backdrop-filter: blur(6px) saturate(125%);
+    -webkit-backdrop-filter: blur(6px) saturate(125%);
+  }
+  button.cta {
+    padding: var(--s3); font: inherit; font-weight: 600;
+    border-radius: var(--glass-radius); color: var(--glass-page-fg);
+    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    background: linear-gradient(155deg,
+      color-mix(in srgb, var(--accent) 55%, transparent),
+      color-mix(in srgb, var(--accent) 38%, transparent));
+    box-shadow: inset 0 1px 0 var(--glass-rim-top);
+    backdrop-filter: blur(6px) saturate(125%);
+    -webkit-backdrop-filter: blur(6px) saturate(125%);
+  }
+
+  /* ---------- parameters ---------- */
+
+  /* Mirrors .pad__lock on the opposite corner: both say "this tile will ask you
+     something before it runs", so they read as one family. */
+  .pad__params {
+    position: absolute; top: var(--s1); left: var(--s1); z-index: 3;
+    font-size: 11px; color: var(--accent);
+    text-shadow: 0 1px 3px rgba(0,0,0,.9);
+  }
+
+  .prm { display: flex; flex-direction: column; gap: var(--s1); }
+  .prm > label { font-size: 12px; color: var(--muted); padding-left: 2px; }
+  .prm select.field, .prm input.field, .prm textarea.field { width: 100%; }
+  /* Native pickers ignore the inherited page colour on some Android builds, so
+     the surface has to be opaque enough for black-on-glass to stay readable. */
+  select.field { appearance: none; background-image: none; }
+  select.field option { background: #16161a; color: #f2f2f4; }
+
+  /* Editor row: one parameter, its fields stacked so a 360px tablet in portrait
+     never has to scroll sideways. */
+  .prm-row {
+    display: flex; flex-direction: column; gap: var(--s2);
+    padding: var(--s3); border-radius: var(--glass-radius);
+    border: 1px solid var(--glass-border);
+  }
+  .prm-row__head { display: flex; gap: var(--s2); align-items: center; }
+  .prm-row__head input.field { flex: 1; min-width: 0; }
+  .prm-row__head select.field { flex: none; width: 8.5em; }
+  .prm-grid { display: grid; grid-template-columns: 1fr; gap: var(--s2); }
+  @media (min-width: 560px) { .prm-grid { grid-template-columns: 1fr 1fr; } }
+  input.bad, select.bad { border-color: var(--bad); }
+
+  .sheet__actions { display: flex; gap: var(--s2); }
+  .sheet__actions > * { flex: 1; }
+  /* Paired with a .cta, so it has to be the same button at a lower emphasis. At 11px
+     against the CTA's 15px they read as two different components, and the left half
+     of every sheet's action row was the unreadable half — including the one that
+     throws work away. The 11px .minibtn is kept where it earns it: inline with the
+     11px section heads on the board. */
+  .sheet__actions .minibtn {
+    padding: var(--s3); font-size: 14px; font-weight: 600; color: var(--glass-page-fg);
+  }
+  /* The destructive answer. "Odrzuć" and "Wyczyść wszystko" wore exactly the neutral
+     minibtn that "Anuluj" and "+ parametr" wear, so the button that throws the work
+     away looked identical to the one that changes nothing. It stays the quieter half
+     of the pair — the gold CTA is still the primary — but it is now the only red
+     thing in the row, which is what a thumb aiming without looking needs. */
+  .sheet__actions .minibtn.danger {
+    /* Lifted off --bad and the wash thinned: red-on-red measured 4.07:1 against the
+       sheet, under AA for 14px text, and this is the button a GM reads in a dim room
+       while deciding whether to throw an evening's layout away. 5.6:1 as drawn. */
+    color: color-mix(in srgb, var(--bad) 78%, var(--glass-page-fg));
+    border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+    background: color-mix(in srgb, var(--bad) 7%, transparent);
+  }
+
+  /* Pairing — the form is a bare flex container. Glass inside glass would nest a
+     second border and radius across the outer rim. */
+  form#auth {
+    margin: auto; display: flex; flex-direction: column; gap: var(--s3);
+    width: min(340px, 84vw); text-align: center;
+  }
+  form#auth input {
+    text-align: center; font-size: 22px; font-weight: 700;
+    letter-spacing: .3em; text-indent: .3em; text-transform: uppercase;
+  }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; line-height: 1.5; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pad { transition: none; }
+    .pad.busy, .pad.waiting { animation: none; }
+  }

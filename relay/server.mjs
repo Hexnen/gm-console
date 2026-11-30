@@ -34,140 +34,12 @@ import { homedir } from "node:os";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { DEVICES_FILE, HERE, LOG_FILE, STATE_DIR, fatal, loadStateFile } from "./state-dir.mjs";
+import { authLevel, authorize, grantOf, refuse, sameSecret } from "./auth.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8765);
 const HOST = process.env.HOST ?? "0.0.0.0";
 
-/* -------------------------------------------- */
-/*  Where state lives                           */
-/* -------------------------------------------- */
-
-/**
- * The files that hold credentials or a record of who did what. They used to sit
- * next to this script — and the documented install copies the whole folder into
- * <FoundryData>/modules/gm-console/, which Foundry serves as static files to
- * anyone, with no login. One GET of /modules/gm-console/relay/secrets.json was
- * the master token, i.e. arbitrary JS in the GM's session.
- */
-const STATE_FILES = ["secrets.json", "devices.json", "action-log.jsonl"];
-
-/** @param {string} p */
-function isDir(p) {
-  try { return statSync(p).isDirectory(); } catch { return false; }
-}
-
-/**
- * The Foundry Data directory `dir` sits in, if any: the nearest ancestor (or
- * `dir` itself) holding modules/, systems/ and worlds/ side by side.
- * @param {string} dir
- * @returns {string|null}
- */
-function foundryDataRoot(dir) {
-  let d = resolve(dir);
-  for ( ;; ) {
-    if ( ["modules", "systems", "worlds"].every(n => isDir(join(d, n))) ) return d;
-    const up = dirname(d);
-    if ( up === d ) return null;
-    d = up;
-  }
-}
-
-/** A per-user folder no web server serves: %APPDATA%\gm-console or ~/.config/gm-console. */
-function userStateDir() {
-  if ( process.platform === "win32" ) {
-    return join(process.env.APPDATA || join(homedir(), "AppData", "Roaming"), "gm-console");
-  }
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "gm-console");
-}
-
-/**
- * Move state files left next to the script into `dir`, once. Each is copied to a
- * temp name, renamed into place, and only then removed from the old spot, so a
- * crash at any point leaves at least one whole copy. A file already present in
- * `dir` wins; the old copy is then only reported, never merged or deleted.
- * @param {string} dir
- * @returns {boolean} false if a copy failed (everything copied by this call is undone).
- */
-function migrateState(dir) {
-  const copied = [];
-  for ( const name of STATE_FILES ) {
-    const from = join(HERE, name);
-    const to = join(dir, name);
-    if ( !statSafe(from) ) continue;
-    if ( statSafe(to) ) {
-      console.warn(`[gm-console] ${from} is an old copy (the live one is ${to}); it is still web-served if this is a Foundry Data folder — delete it`);
-      continue;
-    }
-    const tmp = `${to}.${process.pid}.tmp`;
-    try {
-      copyFileSync(from, tmp);
-      renameSync(tmp, to);
-      copied.push([from, to]);
-    } catch ( err ) {
-      console.warn(`[gm-console] could not move ${name} to ${dir}: ${err.message}`);
-      try { unlinkSync(tmp); } catch {}
-      for ( const [, f] of copied ) try { unlinkSync(f); } catch {}
-      return false;
-    }
-  }
-  for ( const [from, to] of copied ) {
-    try {
-      unlinkSync(from);
-      console.log(`[gm-console] moved ${from} -> ${to}`);
-    } catch ( err ) {
-      console.warn(`[gm-console] copied ${from} to ${to} but could not delete the old one (${err.message}) — delete it by hand, it may be web-served`);
-    }
-  }
-  // A bootstrap code from an earlier, unclaimed run is stale either way (a new
-  // one is minted on every unclaimed start); do not leave it web-served.
-  try { unlinkSync(join(HERE, "bootstrap-code.txt")); } catch {}
-  return true;
-}
-
-/** @param {string} p */
-function statSafe(p) {
-  try { return statSync(p).isFile(); } catch { return false; }
-}
-
-/**
- * GMC_STATE_DIR when set. Otherwise next to the script, as always — unless the
- * script runs from inside a Foundry Data folder, where that means web-served; then
- * a per-user folder, with the old files moved there once. Should that folder be
- * impossible to create, the relay keeps working from the old spot and says loudly
- * why it should not.
- * @returns {string}
- */
-function chooseStateDir() {
-  const explicit = process.env.GMC_STATE_DIR;
-  if ( explicit ) {
-    const dir = resolve(explicit);
-    try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-    } catch ( err ) {
-      fatal(`GMC_STATE_DIR ${dir} cannot be created: ${err.message}`);
-    }
-    const data = foundryDataRoot(dir);
-    if ( data ) console.warn(`[gm-console] WARNING: GMC_STATE_DIR ${dir} is inside the Foundry Data folder ${data}, which Foundry serves to anyone — the master token can be downloaded from there`);
-    if ( dir !== resolve(HERE) ) migrateState(dir) || fatal(`could not move the relay's state into GMC_STATE_DIR ${dir}`);
-    return dir;
-  }
-  const data = foundryDataRoot(HERE);
-  if ( !data ) return HERE;
-  const dir = userStateDir();
-  try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if ( migrateState(dir) ) return dir;
-  } catch ( err ) {
-    console.warn(`[gm-console] could not create ${dir}: ${err.message}`);
-  }
-  console.warn(`[gm-console] WARNING: keeping secrets.json and devices.json in ${HERE}, inside the Foundry Data folder ${data}, which Foundry serves to anyone. Set GMC_STATE_DIR to a folder outside it.`);
-  return HERE;
-}
-
-const STATE_DIR = chooseStateDir();
-const DEVICES_FILE = join(STATE_DIR, "devices.json");
-const LOG_FILE = join(STATE_DIR, "action-log.jsonl");
 /** Set only when a proxy in front of us rewrites the client-IP header. */
 const TRUST_PROXY = ["1", "true", "yes"].includes(String(process.env.TRUST_PROXY ?? "").toLowerCase());
 /**
@@ -256,38 +128,6 @@ const SECRETS_FILE = join(STATE_DIR, "secrets.json");
 /** When GMC_TOKEN is set it wins and rotation is refused — the env is the source of truth. */
 const ENV_PINNED = !!process.env.GMC_TOKEN;
 
-/**
- * Refuse to start rather than come up in a weaker state than the one on disk.
- * A secrets.json that exists but cannot be read or parsed used to leave TOKEN
- * empty, which silently reverts the relay to "unclaimed" and re-opens claiming
- * to whoever gets there first.
- * @param {string} why
- * @returns {never}
- */
-function fatal(why) {
-  console.error(`[gm-console] ${why}`);
-  process.exit(1);
-}
-
-/**
- * Read a JSON state file. Missing is fine (fresh install); anything else is not.
- * @param {string} file
- * @returns {unknown|undefined} undefined when the file does not exist.
- */
-function loadStateFile(file) {
-  let raw;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch ( err ) {
-    if ( err.code === "ENOENT" ) return undefined;
-    return fatal(`cannot read ${file}: ${err.message} — refusing to start with unknown state`);
-  }
-  try {
-    return JSON.parse(raw);
-  } catch ( err ) {
-    return fatal(`${file} is not valid JSON (${err.message}) — refusing to start; fix or delete it`);
-  }
-}
 
 let TOKEN = process.env.GMC_TOKEN ?? "";
 if ( !TOKEN ) {
@@ -642,119 +482,6 @@ function loadLog() {
 
 loadLog();
 
-/* -------------------------------------------- */
-/*  Auth                                        */
-/* -------------------------------------------- */
-
-/** Constant-time compare so a token cannot be guessed a character at a time. */
-function sameSecret(a, b) {
-  const bufA = Buffer.from(String(a));
-  const bufB = Buffer.from(String(b));
-  if ( bufA.length !== bufB.length ) return false;
-  return timingSafeEqual(bufA, bufB);
-}
-
-/**
- * @param {string|null} token
- * @returns {"master"|"device"|null}
- */
-function authLevel(token) {
-  if ( !token ) return null;
-  // Guard the unclaimed state: without this, an empty TOKEN would make an empty
-  // string compare equal to itself and hand out master.
-  if ( TOKEN && sameSecret(token, TOKEN) ) return "master";
-  return devices.has(token) ? "device" : null;
-}
-
-/**
- * The routes that answer without a token at all.
- *
- * An allowlist, for the same reason DEVICE_ROUTES is one: authorize() refuses
- * anything under /api/ that is not in it and holds no token, so a route added
- * later is unreachable-without-a-token by default and has to be named here on
- * purpose. Getting it wrong breaks the new route loudly; it never opens one.
- */
-const OPEN_ROUTES = new Set(["/api/master/code", "/api/master/claim", "/api/pair/claim"]);
-
-/**
- * The complete authorisation verdict for a request, computed from the tables as
- * they stand *right now*.
- *
- * Deliberately a pure function of live state rather than something a request
- * carries with it: authorisation is not a fact established once at the top of a
- * handler, it is a fact about a moment — and the moment that has to be
- * authorised is the one the side effect happens in, not the one the headers
- * arrived in. See readBody, which is where the second call lives.
- * @param {URL} url
- * @returns {{token: string|null, level: "master"|"device"|null, role: string|null,
- *            need: string|null, ok: boolean, status: number, body: unknown}}
- */
-function authorize(url) {
-  // An open route grants nothing and reads nothing from the token, so it reports
-  // none — otherwise a token that merely rode along on the query string could
-  // change its grant mid-body and fail a claim that never depended on it.
-  if ( OPEN_ROUTES.has(url.pathname) ) {
-    return { token: null, level: null, role: null, need: null, ok: true, status: 200, body: null };
-  }
-  const token = url.searchParams.get("token");
-  const level = authLevel(token);
-  const verdict = { token, level, role: null, need: null, ok: true, status: 200, body: null };
-  if ( !url.pathname.startsWith("/api/") ) return verdict;
-  if ( !level ) return { ...verdict, ok: false, status: 401, body: "bad token" };
-  verdict.role = (level === "master") ? "master" : roleOf(token);
-  if ( level !== "device" ) return verdict;
-
-  // What this device's role allows. A path missing from DEVICE_ROUTES is refused
-  // outright, so adding an endpoint cannot silently hand it to a restricted
-  // tablet.
-  verdict.need = DEVICE_ROUTES.get(url.pathname) ?? null;
-  if ( verdict.need && ROLE_CAPS[verdict.role]?.has(verdict.need) ) return verdict;
-  return {
-    ...verdict,
-    ok: false,
-    status: 403,
-    body: {
-      error: `this device is paired as "${verdict.role}" and may not use ${url.pathname}`,
-      role: verdict.role,
-      need: verdict.need
-    }
-  };
-}
-
-/**
- * Everything a verdict grants, as one comparable string.
- *
- * Compared across the body read so that a change of *identity* is caught, not
- * only a change of rights: re-authorising alone would accept a request whose
- * token stopped being one device and started being another.
- * @param {ReturnType<typeof authorize>} verdict
- */
-function grantOf(verdict) {
-  return `${verdict.level ?? "-"}/${verdict.role ?? "-"}/${devices.get(verdict.token)?.id ?? "-"}`;
-}
-
-/**
- * Answer a request its verdict refused, and record it where that is useful.
- * @param {http.ServerResponse} res
- * @param {URL} url
- * @param {ReturnType<typeof authorize>} verdict
- */
-function refuse(res, url, verdict) {
-  // 401 is not logged: an unauthenticated caller can produce it at will, and the
-  // ring bounds entries, so logging it would hand anyone an eraser for the audit
-  // trail. A 403 had to present a real token to get that far.
-  if ( verdict.status === 401 ) return send(res, 401, "bad token");
-  // Probes run every 20 s on every tablet; logging their refusals would bury the
-  // interesting entries under a metronome.
-  if ( url.pathname !== "/api/probe" ) {
-    // Clip: this is the one logged field a caller fully controls, and the ring
-    // bounds entry *count*, not bytes. Unclipped, any device could post a few
-    // hundred multi-kilobyte paths, evict every real entry and inflate the file —
-    // destroying the audit trail on demand.
-    logEvent({ event: "denied", ...actorOf(verdict.token), path: clip(url.pathname, 120), need: verdict.need });
-  }
-  return sendJson(res, verdict.status, verdict.body);
-}
 
 /* -------------------------------------------- */
 /*  Helpers                                     */
@@ -1239,6 +966,8 @@ function acceptState(body) {
 const STATIC = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/index.html": ["index.html", "text/html; charset=utf-8"],
+  "/app.css": ["app.css", "text/css; charset=utf-8"],
+  "/app.mjs": ["app.mjs", "text/javascript; charset=utf-8"],
   "/liquid-glass.css": ["liquid-glass.css", "text/css; charset=utf-8"],
   "/haptics.mjs": ["haptics.mjs", "text/javascript; charset=utf-8"],
   // PWA. The worker must be served from the root to take "/" as its scope, which
@@ -1829,3 +1558,4 @@ server.listen(PORT, HOST, () => {
     console.log("[gm-console] master token loaded from secrets.json");
   }
 });
+export { DEVICE_ROUTES, ROLE_CAPS, TOKEN, actorOf, clip, devices, logEvent, roleOf, send, sendJson };
