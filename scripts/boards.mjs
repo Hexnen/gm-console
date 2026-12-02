@@ -8,10 +8,12 @@
  * sanitising of anything that arrives from outside Foundry, and the backup a bad
  * write can be undone from.
  *
- * It imports nothing, so both the module entry point and the pairing window can
- * use it without a cycle, and every pure function below can be exercised outside
+ * It imports only debug.mjs (which imports nothing), so both the module entry point
+ * and the pairing window can use it without a cycle, and every pure function below can be exercised outside
  * a browser. Foundry globals are touched only inside functions, never at load.
  */
+
+import { debugLog } from "./debug.mjs";
 
 export const MODULE_ID = "gm-console";
 
@@ -666,7 +668,7 @@ export function readCollection() {
     // is what makes this the migration — so this replaces whatever is there, and
     // saying so explicitly keeps it out of the inference below.
     writeCollection(collection, { backup: false, base: null })
-      .then(() => console.log(`${MODULE_ID} | migrated the single board to the keyed collection`))
+      .then(() => debugLog("migrated the single board to the keyed collection"))
       .catch(err => console.error(`${MODULE_ID} | could not persist the migrated board`, err));
   }
   return rememberRead(collection);
@@ -756,6 +758,54 @@ export async function setFavorite(macroId, on) {
 function deletionEntry(key) {
   const ForcedDeletion = foundry.data?.operators?.ForcedDeletion;
   return ForcedDeletion ? [key, new ForcedDeletion()] : [`-=${key}`, null];
+}
+
+/**
+ * The User update that turns the stored boards into `next`, naming only the boards
+ * that differ (cleanup GMC-4, the keyed-write pattern S5 of
+ * dev-shared/sync-primitives.md), or null when nothing differs.
+ *
+ * The server merges an update key by key, so a board this update does not name
+ * keeps whatever is stored, including a board another tab of the GM (or another
+ * GM) wrote a moment ago that this tab has not seen yet. A board this tab changed
+ * is written whole at its key (its `groups` is an array and replaces), and a board
+ * `next` no longer has is deleted at its key. Everything comes from one snapshot
+ * (`raw` and `current`, read together), so a key is deleted only when this tab
+ * saw it and dropped it — never one that appeared after the reconcile.
+ *
+ * Not the library's docWrite.patch: its deletion is the v14 operator only, and
+ * this module still declares v13 (deletionEntry handles both).
+ * @param {unknown} raw          The stored flag value as it is (unsanitised).
+ * @param {object|null} current  The same, sanitised (storedCollection()).
+ * @param {{version: number, boards: Record<string, object>}} next
+ * @returns {object|null}
+ */
+export function boardsUpdate(raw, current, next) {
+  const rawBoards = (raw && (typeof raw === "object") && raw.boards && (typeof raw.boards === "object"))
+    ? raw.boards : null;
+  // Nothing keyed to patch yet (first write, the migration, a damaged flag): write
+  // the whole collection, as every write used to.
+  if ( !rawBoards ) return { flags: { [MODULE_ID]: { [BOARDS_FLAG]: next } } };
+
+  const boards = {};
+  for ( const [key, board] of Object.entries(next.boards) ) {
+    // Unchanged against the stored copy under the same key: not named at all.
+    const stored = Object.hasOwn(rawBoards, key) ? current?.boards?.[key] : undefined;
+    if ( stored && (JSON.stringify(stored) === JSON.stringify(board)) ) continue;
+    boards[key] = board;
+  }
+  // Off the raw keys rather than off `current`: a key the sanitiser rewrote or
+  // dropped is still sitting in the document and still has to go.
+  for ( const key of Object.keys(rawBoards) ) {
+    if ( Object.hasOwn(next.boards, key) ) continue;
+    const [k, v] = deletionEntry(key);
+    boards[k] = v;
+  }
+
+  const flag = {};
+  if ( Object.keys(boards).length ) flag.boards = boards;
+  if ( raw.version !== next.version ) flag.version = next.version;
+  return Object.keys(flag).length ? { flags: { [MODULE_ID]: { [BOARDS_FLAG]: flag } } } : null;
 }
 
 /**
@@ -1081,25 +1131,19 @@ function reconcileCollection(clean, base, current) {
  * @returns {Promise<object>}    What was actually stored.
  */
 async function commitCollection(clean, base, backup, reason) {
-  // Read inside the queue, so this is the state this write is really landing on.
+  // The backup first, from what is stored when this write's turn comes.
+  if ( backup ) await writeBackup(storedCollection() ?? base, reason);
+
+  // Then read once more, right before the update, and derive everything from this
+  // one snapshot: what the caller changed (reconcile) and which boards the update
+  // names (boardsUpdate). The old way read the raw flag a second time *after* the
+  // write to find keys to prune, so a board another tab created in that window was
+  // not in `next` and got deleted (cleanup GMC-4).
+  const raw = game.user.getFlag(MODULE_ID, BOARDS_FLAG);
   const current = storedCollection();
   const next = reconcileCollection(clean, base, current);
-  if ( backup ) await writeBackup(current ?? base, reason);
-
-  // setFlag merges rather than replaces (see writeBackup), so a board this
-  // collection drops would survive the write. Write first and prune second, not
-  // the other way round: the intermediate state is then a superset of both, never
-  // a gap in which a state push could reach the tablet showing an empty console.
-  await game.user.setFlag(MODULE_ID, BOARDS_FLAG, next);
-  // Off the raw flag rather than off `current`: a key the sanitiser rewrote (a dot
-  // in it) or dropped is still sitting in the document and still has to go.
-  const raw = game.user.getFlag(MODULE_ID, BOARDS_FLAG);
-  const stale = Object.keys(raw?.boards ?? {}).filter(key => !(key in next.boards));
-  if ( stale.length ) {
-    await game.user.update({
-      flags: { [MODULE_ID]: { [BOARDS_FLAG]: { boards: Object.fromEntries(stale.map(deletionEntry)) } } }
-    });
-  }
+  const update = boardsUpdate(raw, current, next);
+  if ( update ) await game.user.update(update);
   // A write is an observation too. Whoever stored this collection has by
   // definition seen it, so it is a base a *later* base-less write from the same
   // caller can be recovered against — which is what a caller that writes twice

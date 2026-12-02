@@ -8,7 +8,8 @@
  */
 
 import { PairingApp } from "./pairing-app.mjs";
-import { relayFetch } from "./relay-fetch.mjs";
+import { LINK_SETTINGS } from "./link.mjs";
+import { sync } from "./shared/sync/index.mjs";
 import {
   MAX_KEY,
   MAX_LABEL,
@@ -38,7 +39,17 @@ export { MODULE_ID };
 /*  Settings                                    */
 /* -------------------------------------------- */
 
+/**
+ * This module's handles in the shared sync library (scripts/shared/sync, a vendored
+ * copy of dev-shared/moinen-sync; only S9 settings is used). Taken in init, never
+ * later: moinen-sync 0.2.7's bus reads itself before it is defined when sync() is
+ * first called once Foundry is already "ready" (bus.mjs, io.ready runs its callback
+ * synchronously), which threw out of the ready hook here.
+ */
+let syncLib = null;
+
 Hooks.once("init", () => {
+  syncLib = sync(MODULE_ID);
   const { StringField, BooleanField } = foundry.data.fields;
 
   // onChange is the *only* path that rebuilds the connection. Foundry fires it
@@ -68,6 +79,15 @@ Hooks.once("init", () => {
     scope: "client", config: true,
     type: new BooleanField({ initial: true }),
     onChange: () => reconnect()
+  });
+
+  // Operational log lines (connected, parked, migrated) only while this is on
+  // (debug.mjs, cleanup GMC-9). Warnings and errors are always logged.
+  game.settings.register(MODULE_ID, "debug", {
+    name: "GMCONSOLE.Settings.Debug.Name",
+    hint: "GMCONSOLE.Settings.Debug.Hint",
+    scope: "client", config: true,
+    type: new BooleanField({ initial: false })
   });
 
   game.settings.registerMenu(MODULE_ID, "pairing", {
@@ -308,15 +328,26 @@ Hooks.once("ready", () => {
   // The same holds for the other two connection settings: switching the console
   // off, or pointing it at another relay, in one tab must take every other tab of
   // the profile with it, or those tabs keep running taps they can no longer
-  // answer. A null key is localStorage.clear().
-  const linkKeys = ["relayUrl", "token", "enabled"].map(key => `${MODULE_ID}.${key}`);
-  window.addEventListener("storage", event => {
-    if ( (event.key === null) || linkKeys.includes(event.key) ) reconnect();
+  // answer.
+  //
+  // Through the shared sync library's S9 settings.watch (cleanup GMC-3): source
+  // "storage" is exactly "another tab of this browser wrote it"; this tab's own
+  // write arrives as "client" and is left to onChange. One reconnect per changed
+  // key, as before. Not covered any more: localStorage.clear() from another tab
+  // (a null key), which the library does not report.
+  syncLib.settings.watch(LINK_SETTINGS, (key, value, { source }) => {
+    if ( source === "storage" ) reconnect();
   });
 
   // A tab the relay parked for a newer one takes the link back when the GM
   // returns to it. Only on the GM's own action, so tabs cannot evict each other
   // in a loop.
+  //
+  // Deliberately not the sync library's S1 page.acting() (cleanup GMC-3): which tab
+  // holds the link is decided by the relay (gen on the stream, its per-token cap),
+  // and the link settings are per browser profile, so the user's S1 acting page can
+  // sit in a browser with no relay configured at all while a configured tab
+  // elsewhere would then stay silent.
   const unpark = () => {
     if ( parked && (document.visibilityState === "visible") ) reconnect();
   };

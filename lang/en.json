@@ -3,6 +3,8 @@
   "GMCONSOLE.Settings.RelayUrl.Hint": "Base URL of the gm-console relay, e.g. https://console.snieg.ovh or http://192.168.0.102:8765. Leave empty to disable.",
   "GMCONSOLE.Settings.Enabled.Name": "Enable console link",
   "GMCONSOLE.Settings.Enabled.Hint": "Connect this GM session to the relay so the tablet can fire macros.",
+  "GMCONSOLE.Settings.Debug.Name": "Debug logging",
+  "GMCONSOLE.Settings.Debug.Hint": "Write the console link's routine messages (connected, another tab took over, board migration) to this browser's console. Warnings and errors are always shown.",
   "GMCONSOLE.Settings.Pairing.Name": "Tablet pairing",
   "GMCONSOLE.Settings.Pairing.Label": "Pair a tablet",
   "GMCONSOLE.Settings.Pairing.Hint": "Show a QR code to pair a new device and manage the ones already connected.",

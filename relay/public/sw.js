@@ -22,7 +22,7 @@
  * activate() deletes every cache that is not this one, so an old shell cannot
  * outlive a deploy.
  */
-const CACHE = "gm-console-shell-v2";
+const CACHE = "gm-console-shell-v3";
 
 /**
  * The shell, and nothing else. Macro icons come from Foundry on another origin

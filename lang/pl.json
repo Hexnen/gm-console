@@ -3,6 +3,8 @@
   "GMCONSOLE.Settings.RelayUrl.Hint": "Bazowy adres serwera gm-console, np. https://console.snieg.ovh albo http://192.168.0.102:8765. Puste = wyłączone.",
   "GMCONSOLE.Settings.Enabled.Name": "Włącz połączenie z konsolą",
   "GMCONSOLE.Settings.Enabled.Hint": "Podłącza tę sesję MG do relaya, żeby tablet mógł odpalać makra.",
+  "GMCONSOLE.Settings.Debug.Name": "Logi diagnostyczne",
+  "GMCONSOLE.Settings.Debug.Hint": "Wypisuje zwykłe komunikaty połączenia (połączono, inna karta przejęła łącze, migracja planszy) w konsoli tej przeglądarki. Ostrzeżenia i błędy są pokazywane zawsze.",
   "GMCONSOLE.Settings.Pairing.Name": "Parowanie tabletu",
   "GMCONSOLE.Settings.Pairing.Label": "Sparuj tablet",
   "GMCONSOLE.Settings.Pairing.Hint": "Pokaż kod QR do sparowania nowego urządzenia i zarządzaj już podłączonymi.",

@@ -232,6 +232,8 @@ rest is kept. JSON Lines is chosen precisely so one bad line can be.
 
 ## Endpoints
 
+Every `?token=` below may instead be sent as an `Authorization: Bearer <token>` header, which keeps it out of access logs; the header wins when both are present. The SSE stream (`/api/events`) still needs the query form, since EventSource cannot set headers. An authorised answer carries `X-GMC-Auth: bearer` (exposed to CORS) to say this relay reads the header; the Foundry module sends its first call per page load with the query token and switches to the header once it has seen that, and the tablet page (served by this relay) always uses the header.
+
 | Method | Path | Who | Purpose |
 | --- | --- | --- | --- |
 | `GET` | `/` | tablet | The console page. |
@@ -592,6 +594,7 @@ $env:HOST = "127.0.0.1"; node server.mjs
 - `/api/pair/claim` is necessarily unauthenticated — it is how a fresh tablet gets its
   first credential. It is guarded by a single-use code that expires in three minutes plus a
   cap of 10 failed attempts per IP per five minutes.
-- Tokens travel in the query string, because SSE cannot set headers. They will appear in
-  reverse-proxy access logs. Serve over HTTPS and treat the URLs as passwords.
+- The SSE stream carries its token in the query string, because SSE cannot set headers, so it
+  (and the first call of a Foundry page per relay) will appear in reverse-proxy access logs.
+  Other calls use an `Authorization` header. Serve over HTTPS and treat the URLs as passwords.
 - Do not expose this publicly without Cloudflare Access or equivalent in front.

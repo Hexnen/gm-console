@@ -1,5 +1,7 @@
 import { relayFetch } from "./relay-fetch.mjs";
 import { MODULE_ID } from "./boards.mjs";
+import { connectLink, readLink } from "./link.mjs";
+import { debugLog } from "./debug.mjs";
 import { executeMacro, saveLayout, unpackFire } from "./execute.mjs";
 import { invalidate, slices } from "./state-slices.mjs";
 import { buildState } from "./state-board.mjs";
@@ -85,17 +87,10 @@ let parked = false;
  * @returns {{base: string, token: string}|null}
  */
 export function config() {
-  if ( !game.settings.get(MODULE_ID, "enabled") ) return null;
-  const base = game.settings.get(MODULE_ID, "relayUrl").trim().replace(/\/+$/, "");
-  const token = game.settings.get(MODULE_ID, "token").trim();
-  // No token means "not paired yet", not "a credential worth trying". Connecting
-  // with an empty one earns a 401 the moment the GM types the relay URL, which
-  // latches authRejected and leaves a permanent red "your token was rejected"
-  // toast on screen before any token has ever existed — and blocks reconnecting
-  // once one does. The pairing window reads the settings itself precisely so it
-  // still works while this returns null.
-  if ( !base || !token ) return null;
-  return { base, token };
+  // link.mjs connectLink: null when off, without a URL, or without a token yet (an
+  // empty token would latch authRejected before any token existed). The pairing
+  // window reads pairingLink() instead, which still works while this returns null.
+  return connectLink();
 }
 
 /**
@@ -113,11 +108,8 @@ export function config() {
  * @returns {""|"unconfigured"|"unpaired"}
  */
 function linkState() {
-  // Off on purpose is not a problem to report. The GM unticked it.
-  if ( !game.settings.get(MODULE_ID, "enabled") ) return "";
-  if ( !game.settings.get(MODULE_ID, "relayUrl").trim() ) return "unconfigured";
-  if ( !game.settings.get(MODULE_ID, "token").trim() ) return "unpaired";
-  return "";
+  // Off on purpose is not a problem to report (readLink gives "" then).
+  return readLink().state;
 }
 
 /**
@@ -522,7 +514,7 @@ function connect() {
     // the one that also covers a latch set from any other direction.
     authRejected = false;
     clearAbandonNote();
-    console.log(`${MODULE_ID} | connected to ${cfg.base}`);
+    debugLog(`connected to ${cfg.base}`);
     pushState(true);
   });
 
@@ -584,7 +576,7 @@ function connect() {
     clearTimeout(retryTimer);
     if ( evicted ) {
       parked = true;
-      console.log(`${MODULE_ID} | a newer GM tab took over the relay link; this tab reconnects when you return to it`);
+      debugLog("a newer GM tab took over the relay link; this tab reconnects when you return to it");
       return;
     }
     verifyThenRetry(generation);

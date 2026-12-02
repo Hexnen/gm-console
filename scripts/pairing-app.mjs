@@ -9,6 +9,7 @@
 
 import qrcode from "./qrcode.mjs";
 import { relayFetch } from "./relay-fetch.mjs";
+import { pairingLink } from "./link.mjs";
 import {
   MODULE_ID,
   DEFAULT_KEY,
@@ -163,17 +164,13 @@ function unreachableFromTablet(base) {
 }
 
 /**
- * Read relay settings without importing the main module (avoids a cycle).
+ * The relay this window talks to (link.mjs pairingLink).
  *
  * Deliberately unlike the module's own config(): this window has to work in
  * exactly the state that one refuses — relay URL set, no token yet — because it
  * is where the token comes from.
  */
-function relayConfig() {
-  const base = game.settings.get(MODULE_ID, "relayUrl").trim().replace(/\/+$/, "");
-  const token = game.settings.get(MODULE_ID, "token").trim();
-  return base ? { base, token } : null;
-}
+const relayConfig = pairingLink;
 
 // Nothing here calls the module's reconnect(). Writing the token setting is
 // enough: its onChange does it, and Foundry fires that exactly once per real

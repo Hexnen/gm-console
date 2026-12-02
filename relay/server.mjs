@@ -35,7 +35,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { DEVICES_FILE, HERE, LOG_FILE, STATE_DIR, fatal, loadStateFile } from "./state-dir.mjs";
-import { authLevel, authorize, grantOf, refuse, sameSecret } from "./auth.mjs";
+import { AUTH_HEADER, authLevel, authorize, grantOf, preflightForBearer, refuse, sameSecret, tokenOf } from "./auth.mjs";
 
 const PORT = Number(process.env.PORT ?? 8765);
 const HOST = process.env.HOST ?? "0.0.0.0";
@@ -496,7 +496,11 @@ loadLog();
  */
 function cors(res, req) {
   res.setHeader("Access-Control-Allow-Origin", req.headers.origin ?? "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  // Authorization: the module sends its token as a bearer header once it has seen
+  // the X-GMC-Auth header below (cleanup GMC-6), which is exposed so a cross-origin caller can read it.
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Access-Control-Expose-Headers", AUTH_HEADER);
+  res.setHeader(AUTH_HEADER, "bearer");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Vary", "Origin");
 }
@@ -738,7 +742,7 @@ function readJson(req) {
  * @returns {Promise<object|null|undefined>} undefined once a reply has been sent.
  */
 async function readBody(req, res, url) {
-  const before = authorize(url);
+  const before = authorize(url, req);
   const body = await readJson(req);
   if ( body === TOO_LARGE ) {
     // Reply first, drop the socket after: destroying it now would lose the reply,
@@ -749,7 +753,7 @@ async function readBody(req, res, url) {
     return undefined;
   }
 
-  const after = authorize(url);
+  const after = authorize(url, req);
   if ( after.ok && (grantOf(after) === grantOf(before)) ) return body;
   // Worth saying out loud, and safe to say: reaching here needs a token that was
   // valid when the request started, so it cannot be produced at will the way a
@@ -999,7 +1003,11 @@ const server = http.createServer(async (req, res) => {
     // A preflight carries the same query string as the call it precedes (tokens
     // travel there because SSE cannot set headers), so it can be authorised the
     // same way. Unauthenticated routes answer without CORS headers on purpose.
-    if ( authLevel(url.searchParams.get("token")) || bootstrapAllowsCors(url.pathname) ) cors(res, req);
+    // A call that carries its token in the Authorization header instead cannot be
+    // authorised here (a preflight never carries that header), so preflightForBearer
+    // approves the preflight alone; the call itself is authorised as usual and only
+    // an authorised answer is readable cross-origin.
+    if ( authLevel(tokenOf(url, req)) || bootstrapAllowsCors(url.pathname) || preflightForBearer(url, req) ) cors(res, req);
     return send(res, 204, "");
   }
 
@@ -1099,7 +1107,7 @@ const server = http.createServer(async (req, res) => {
   // One gate for every authenticated route, checked before any handler runs —
   // and run a second time, by readBody, once the body is in. Both calls go
   // through authorize() so the two can never drift apart.
-  const authz = authorize(url);
+  const authz = authorize(url, req);
   const token = authz.token;
   const level = authz.level;
   if ( authz.status === 401 ) return send(res, 401, "bad token");

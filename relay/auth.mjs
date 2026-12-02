@@ -26,6 +26,48 @@ function authLevel(token) {
 }
 
 /**
+ * The response header that says "this relay reads `Authorization: Bearer`". Sent
+ * with the CORS headers, so only on answers to an authorised caller (and on the
+ * bootstrap routes that get CORS); the module switches its fetches from the query
+ * token to the header once it has seen it (scripts/relay-fetch.mjs, cleanup GMC-6).
+ */
+const AUTH_HEADER = "X-GMC-Auth";
+
+/**
+ * The token a request presents: `Authorization: Bearer <token>` when present,
+ * otherwise `?token=` in the query string. Both stay accepted: EventSource cannot
+ * set headers, and modules and tablet pages from before the header keep working.
+ * A header that is present but not a bearer token is ignored (the query decides).
+ * @param {URL} url
+ * @param {import("node:http").IncomingMessage} [req]
+ * @returns {string|null}
+ */
+function tokenOf(url, req) {
+  const header = req?.headers?.authorization;
+  const bearer = (typeof header === "string") ? /^\s*Bearer\s+(\S+)\s*$/i.exec(header)?.[1] : null;
+  return bearer || url.searchParams.get("token");
+}
+
+/**
+ * May a CORS preflight be approved without a token?
+ *
+ * Only for an /api/ route that needs a token, and only when the call announces it
+ * will send `Authorization` (a preflight itself never carries that header, so the
+ * token cannot be checked here). Approving it lets the browser send the call; the
+ * call is then authorised like any other, and its answer gets CORS headers only if
+ * the token is good, so nothing becomes readable cross-origin that was not before.
+ * The open bootstrap routes keep their own rule (bootstrapAllowsCors).
+ * @param {URL} url
+ * @param {import("node:http").IncomingMessage} req
+ * @returns {boolean}
+ */
+function preflightForBearer(url, req) {
+  if ( !url.pathname.startsWith("/api/") || OPEN_ROUTES.has(url.pathname) ) return false;
+  const asked = String(req?.headers?.["access-control-request-headers"] ?? "").toLowerCase();
+  return asked.split(",").map(s => s.trim()).includes("authorization");
+}
+
+/**
  * The routes that answer without a token at all.
  *
  * An allowlist, for the same reason DEVICE_ROUTES is one: authorize() refuses
@@ -45,17 +87,18 @@ const OPEN_ROUTES = new Set(["/api/master/code", "/api/master/claim", "/api/pair
  * authorised is the one the side effect happens in, not the one the headers
  * arrived in. See readBody, which is where the second call lives.
  * @param {URL} url
+ * @param {import("node:http").IncomingMessage} [req]  for the Authorization header (tokenOf)
  * @returns {{token: string|null, level: "master"|"device"|null, role: string|null,
  *            need: string|null, ok: boolean, status: number, body: unknown}}
  */
-function authorize(url) {
+function authorize(url, req) {
   // An open route grants nothing and reads nothing from the token, so it reports
   // none — otherwise a token that merely rode along on the query string could
   // change its grant mid-body and fail a claim that never depended on it.
   if ( OPEN_ROUTES.has(url.pathname) ) {
     return { token: null, level: null, role: null, need: null, ok: true, status: 200, body: null };
   }
-  const token = url.searchParams.get("token");
+  const token = tokenOf(url, req);
   const level = authLevel(token);
   const verdict = { token, level, role: null, need: null, ok: true, status: 200, body: null };
   if ( !url.pathname.startsWith("/api/") ) return verdict;
@@ -115,4 +158,4 @@ function refuse(res, url, verdict) {
   return sendJson(res, verdict.status, verdict.body);
 }
 
-export { authLevel, authorize, grantOf, refuse, sameSecret };
+export { AUTH_HEADER, authLevel, authorize, grantOf, preflightForBearer, refuse, sameSecret, tokenOf };

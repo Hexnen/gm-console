@@ -422,6 +422,19 @@ function trackBoard(board) {
 
 /* ---------- transport ---------- */
 
+/**
+ * The device token as an `Authorization: Bearer` header (cleanup GMC-6), so it stays
+ * out of URLs and therefore out of access and proxy logs. This page is served by the
+ * relay itself (same origin, no preflight), so the relay that serves it reads the
+ * header. The EventSource below still carries the token in its query string: SSE
+ * cannot set headers.
+ * @param {Record<string, string>} [extra]
+ * @returns {Record<string, string>}
+ */
+function authHeaders(extra = {}) {
+  return { ...extra, Authorization: `Bearer ${token}` };
+}
+
 function connect() {
   clearTimeout(retryTimer);
   source?.close();
@@ -661,7 +674,7 @@ document.addEventListener("visibilitychange", () => {
 async function verifyToken() {
   if ( !token ) return false;
   try {
-    const res = await fetch(`/api/ping?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+    const res = await fetch("/api/ping", { cache: "no-store", headers: authHeaders() });
     if ( res.status === 401 ) {
       localStorage.removeItem(KEY);
       token = "";
@@ -987,9 +1000,9 @@ async function fire(item, tile, { haptic = true, args = null, via = "tile", note
   const reqId = newId();
   track(reqId, tile, false, note);
   try {
-    const res = await fetch(`/api/fire?token=${encodeURIComponent(token)}`, {
+    const res = await fetch("/api/fire", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ reqId, ...body })
     });
     // The presence event trails the GM actually dropping, so a tap in that window
@@ -1080,9 +1093,9 @@ async function probe() {
   const reqId = newId();
   track(reqId, null, true);
   try {
-    const res = await fetch(`/api/probe?token=${encodeURIComponent(token)}`, {
+    const res = await fetch("/api/probe", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ reqId })
     });
     if ( !res.ok ) takeCall(reqId);
@@ -1172,9 +1185,9 @@ async function flushQueue() {
     for ( const body of pendingTaps ) {
       const reqId = newId();
       try {
-        const res = await fetch(`/api/fire?token=${encodeURIComponent(token)}`, {
+        const res = await fetch("/api/fire", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders({ "Content-Type": "application/json" }),
           body: JSON.stringify({ reqId, ...body })
         });
         // A 503 means the GM went away again between the presence event and this
@@ -2389,9 +2402,9 @@ async function saveLayout() {
   // its own, exactly as it does for a fire.
   const reqId = newId();
   try {
-    const res = await fetch(`/api/layout?token=${encodeURIComponent(token)}`, {
+    const res = await fetch("/api/layout", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         reqId,
         groups,
@@ -2853,9 +2866,9 @@ async function sendCommand(name, payload = {}, { onAnswer, onGiveUp, fail = "", 
     track(reqId, null, false);
   }
   try {
-    const res = await fetch(`/api/fire?token=${encodeURIComponent(token)}`, {
+    const res = await fetch("/api/fire", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ reqId, macroId: `${COMMAND_PREFIX}${name}${PARAM_SEP}${JSON.stringify(payload)}` })
     });
     if ( !res.ok ) throw await refusal(res);
@@ -2929,7 +2942,7 @@ function canAct() {
 async function refreshRole() {
   if ( !token ) return;
   try {
-    const res = await fetch(`/api/ping?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+    const res = await fetch("/api/ping", { cache: "no-store", headers: authHeaders() });
     if ( !res.ok ) return;
     setRole((await res.json())?.role);
   } catch {
