@@ -1,5 +1,6 @@
-// GMC-6 relay side, against real relay processes: the relay in this tree ("new") and the one in the last
-// commit ("old", from `git show HEAD:relay/...`). Each runs on a free 127.0.0.1 port with a throwaway
+// GMC-6 relay side, against real relay processes: the relay in this tree ("new") and the last one from before
+// the bearer header ("old", from `git show ${OLD_RELAY}:relay/...`). Pinned, not HEAD: once GMC-6 itself was
+// committed HEAD *was* the bearer relay and the "header only is refused" case failed (bughunt 6 GC-1). Each runs on a free 127.0.0.1 port with a throwaway
 // GMC_STATE_DIR and a pinned throwaway GMC_TOKEN, so nothing touches real state. Covers all four pairings:
 // new/old module fetch x new/old relay.
 import test, { after, before } from "node:test";
@@ -13,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { _resetRelayAuth, relayFetch } from "../../scripts/relay-fetch.mjs";
 
+/** The commit just before GMC-6 (318d525) added `Authorization: Bearer` to the relay. */
+const OLD_RELAY = "318d525^";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const TOKEN = randomBytes(12).toString("hex");
 const scratch = mkdtempSync(join(tmpdir(), "gmc-relay-test-"));
@@ -50,7 +53,7 @@ before(async () => {
     const oldDir = join(scratch, "old-relay");
     mkdirSync(oldDir, { recursive: true });
     for ( const f of ["server.mjs", "auth.mjs", "state-dir.mjs"] ) {
-      writeFileSync(join(oldDir, f), execFileSync("git", ["show", `HEAD:relay/${f}`], { cwd: ROOT }));
+      writeFileSync(join(oldDir, f), execFileSync("git", ["show", `${OLD_RELAY}:relay/${f}`], { cwd: ROOT }));
     }
     relays.old = await start("old", oldDir);
   } catch ( e ) {
@@ -128,7 +131,7 @@ test("module fetch (new client) against the new relay: query once, then header",
   assert.equal((await relayFetch({ ...cfg, token: "nope" }, "/api/ping")).status, 401);
 });
 
-test("old relay (HEAD): header only is refused, which is why the client starts with the query token", async (t) => {
+test("old relay (pre-GMC-6): header only is refused, which is why the client starts with the query token", async (t) => {
   if ( !relays.old ) return t.skip(`old relay unavailable: ${relays.oldError?.message}`);
   assert.equal((await get(relays.old, "/api/ping", { Authorization: `Bearer ${TOKEN}` })).status, 401);
   assert.equal((await get(relays.old, `/api/ping?token=${TOKEN}`)).status, 200);

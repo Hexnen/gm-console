@@ -1,5 +1,5 @@
 import { MAX_KEY, MAX_LABEL, MAX_MACRO_ID, MODULE_ID, applyParams, boardLabel, boundedString, describeParams, readActiveBoard, saveActiveGroups } from "./boards.mjs";
-import { CAPTURE_MS, COMMAND_PREFIX, MAX_COMMAND, MAX_FIRE_PAYLOAD, PARAM_SEPARATOR } from "./constants.mjs";
+import { CAPTURE_MAX_MS, CAPTURE_MS, COMMAND_PREFIX, MAX_COMMAND, MAX_FIRE_PAYLOAD, PARAM_SEPARATOR } from "./constants.mjs";
 import { pushState } from "./transport.mjs";
 import { plainText } from "./state-slices.mjs";
 import { postResult, runCommand } from "./commands.mjs";
@@ -442,6 +442,9 @@ async function executeMacro(reqId, request) {
 
   const isChat = macro.type === "chat";
   const capture = beginCapture(isChat);
+  // Released here as well as in `finally`, for the run whose macro never settles
+  // (CAPTURE_MAX_MS); endCapture is safe to call twice.
+  const expire = setTimeout(() => endCapture(capture), CAPTURE_MAX_MS);
   const started = performance.now();
   try {
     // A chat macro reads only scope.speaker (client/documents/macro.mjs:87) and
@@ -476,6 +479,7 @@ async function executeMacro(reqId, request) {
     ui.notifications.error(`GM Console: ${macro.name} — ${err.message}`);
     postResult(reqId, { ok: false, macro: macro.name, text: withParams(err.message) });
   } finally {
+    clearTimeout(expire);
     endCapture(capture);
   }
 }

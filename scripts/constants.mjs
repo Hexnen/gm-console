@@ -2,6 +2,19 @@
 const CAPTURE_MS = 300;
 
 /**
+ * The longest one run may keep watching chat while its macro has not settled.
+ *
+ * A capture is released when Macro#execute settles, and some never do: the classic
+ * `new Promise(resolve => new Dialog({buttons: {ok: {callback: resolve}}}).render(true))`
+ * never resolves when the GM closes the dialog with its X. Such a run used to stay
+ * in `captures` for the life of the tab, and every later run then had two candidates
+ * for every message and every chat error, so a failing chat macro was reported to
+ * the tablet as a success ("wynik nieznany") from then on. Five minutes is the
+ * relay's PENDING_TTL_MS: past it nobody is waiting for this run's answer anyway.
+ */
+const CAPTURE_MAX_MS = 5 * 60 * 1000;
+
+/**
  * Separates a macro id from the parameter values packed behind it — see unpackFire
  * for why they travel there. A Foundry document id is 16 characters drawn from
  * [A-Za-z0-9] (common/utils/helpers.mjs:1252-1262), so this can never occur inside
@@ -143,4 +156,4 @@ const VOLUME_SETTINGS = {
 };
 
 
-export { CAPTURE_MS, COMMAND_PREFIX, MAX_COMBATANTS, MAX_COMMAND, MAX_CONDITIONS, MAX_CONDITION_LIST, MAX_FADE_MS, MAX_FEED, MAX_FEED_DICE, MAX_FEED_FLAVOR, MAX_FEED_FORMULA, MAX_FEED_RESULTS, MAX_FEED_ROLLS, MAX_FEED_TEXT, MAX_FIRE_PAYLOAD, MAX_HP_DELTA, MAX_NAME, MAX_PLAYING, MAX_PLAYLISTS, MAX_SCENES, MAX_SOUNDS, PARAM_SEPARATOR, VOLUME_SETTINGS };
+export { CAPTURE_MAX_MS, CAPTURE_MS, COMMAND_PREFIX, MAX_COMBATANTS, MAX_COMMAND, MAX_CONDITIONS, MAX_CONDITION_LIST, MAX_FADE_MS, MAX_FEED, MAX_FEED_DICE, MAX_FEED_FLAVOR, MAX_FEED_FORMULA, MAX_FEED_RESULTS, MAX_FEED_ROLLS, MAX_FEED_TEXT, MAX_FIRE_PAYLOAD, MAX_HP_DELTA, MAX_NAME, MAX_PLAYING, MAX_PLAYLISTS, MAX_SCENES, MAX_SOUNDS, PARAM_SEPARATOR, VOLUME_SETTINGS };
