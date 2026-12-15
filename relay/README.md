@@ -344,15 +344,17 @@ prescribes for elements repeated in bulk. Tiles are exactly that.
 
 ## Installing the module
 
-There is no release host, so `module.json` carries no `url`/`manifest`/`download` and
-Foundry's "Install Module" dialog cannot fetch it. Deploy by copying the folder:
+In Foundry: **Add-on Modules → Install Module**, paste the manifest URL
+`https://github.com/Hexnen/gm-console/releases/latest/download/module.json` and click **Install**.
+The relay is part of the module, in its `relay/` folder. Without internet access to GitHub you can
+still deploy by copying the folder:
 
 ```bash
 # on the machine running Foundry
 <FoundryData>/modules/gm-console/
 ```
 
-Everything the module needs is in that folder. Restart Foundry, or reload the world, and
+Everything the module needs is in that folder. After a manual copy restart Foundry, or reload the world, and
 enable it under **Manage Modules**. To update, replace the folder and hard-reload the GM's
 browser (Ctrl+Shift+R) — client-side module code is cached per browser, so a plain reload
 can leave the old scripts running against a new relay.
