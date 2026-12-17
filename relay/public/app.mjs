@@ -469,7 +469,9 @@ function connect() {
     // edit — a refusal puts the page straight back into edit mode holding it — so
     // a frame arriving in that window must be treated exactly like one arriving
     // mid-edit rather than overwriting work that was never stored.
-    if ( (editing || saves.size) && (dirty || drags.size) ) {
+    // An open parameter editor counts too, before its first keystroke: it holds the
+    // tile object itself, and a replaced `state` would leave it editing an orphan.
+    if ( (editing || saves.size) && (dirty || drags.size || paramsItem) ) {
       state.library = incoming.library ?? state.library;
       // Same reasoning as the library: neither is part of the arrangement being
       // edited, and a star made from the tile tools has to survive its own echo.
@@ -2310,7 +2312,7 @@ function strandEdit(message) {
   render();
 }
 
-/** Saves waiting for the GM's verdict: our own reqId -> its grace timer. */
+/** Saves waiting for the GM's verdict: our own reqId -> {timer, sent: the groups that went up}. */
 const saves = new Map();
 
 /**
@@ -2326,19 +2328,25 @@ const SAVE_ACK_MS = 4000;
 /**
  * Wait for the verdict on one save, and settle it either way.
  * @param {string} reqId
+ * @param {object[]|null} sent  The board as it was when this save went up.
  */
-function awaitSave(reqId) {
+function awaitSave(reqId, sent) {
   showToast("Zapisuję…");
-  saves.set(reqId, setTimeout(() => {
+  saves.set(reqId, { sent, timer: setTimeout(() => {
     saves.delete(reqId);
-    dirty = false;
-    // The arrangement that went up is the one the GM now has, so it is what a
-    // later "Odrzuć" in this same session has to fall back to. Without this,
-    // saving from inside edit mode and then discarding would throw away work the
-    // GM had already accepted.
-    editSnapshot = snapshotGroups();
+    acceptSave(sent);
     showToast("Układ zapisany");
-  }, SAVE_ACK_MS));
+  }, SAVE_ACK_MS) });
+}
+
+/**
+ * The GM has `sent` now, so that is what a later "Odrzuć" falls back to. A change
+ * made while the verdict was on its way is not in it and stays unsaved.
+ * @param {object[]|null} sent
+ */
+function acceptSave(sent) {
+  dirty = editing && (JSON.stringify(state.groups ?? []) !== JSON.stringify(sent));
+  editSnapshot = sent;
 }
 
 /**
@@ -2351,17 +2359,15 @@ function awaitSave(reqId) {
  * @returns {boolean}    True when it belonged to a save.
  */
 function takeSave(data) {
-  const timer = saves.get(data?.reqId);
-  if ( timer === undefined ) return false;
-  clearTimeout(timer);
+  const save = saves.get(data?.reqId);
+  if ( save === undefined ) return false;
+  clearTimeout(save.timer);
   saves.delete(data.reqId);
   if ( !data.ok ) {
     strandEdit(`Nie zapisano: ${data.text || "konsola odrzuciła układ"}`);
     return true;                         // claimed either way; it was still a save
   }
-  dirty = false;
-  // See the same line in awaitSave: an accepted save is the new "before".
-  editSnapshot = snapshotGroups();
+  acceptSave(save.sent);
   // Onto what the console actually stored, fingerprint and all: it sanitises on
   // the way in, so only it can say what the board now looks like — and without
   // that the next save of this same session would be refused as stale.
@@ -2401,6 +2407,7 @@ async function saveLayout() {
   // Ours, and only ever seen again on the way back — the relay routes on an id of
   // its own, exactly as it does for a fire.
   const reqId = newId();
+  const sent = snapshotGroups();
   try {
     const res = await fetch("/api/layout", {
       method: "POST",
@@ -2418,7 +2425,7 @@ async function saveLayout() {
     // `dirty` deliberately stays set until the verdict: until then this page is
     // still the only place the edit exists, and dropping the flag early is what
     // would let an incoming snapshot overwrite a save that was never accepted.
-    awaitSave(reqId);
+    awaitSave(reqId, sent);
   } catch ( err ) {
     // A save that never left the tablet and one the relay refused are different
     // news, and `err.message` used to print the browser's own English for the
