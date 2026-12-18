@@ -91,9 +91,6 @@ export function createBus({ io, page, channel }) {
 
   if ( io.socket ) io.socket.on(channel, onMessage);
   io.onConnect?.(() => bus.requestState());
-  // the late joiner's hello goes out once handlers can exist (Foundry: at "ready"; elsewhere on the next tick)
-  if ( io.ready ) io.ready(() => bus.requestState()); else io.setTimer(() => bus.requestState(), 0);
-
   const bus = {
     channel,
     on(type, fn, { from = "any", schema = null, rate = null } = {}) {
@@ -115,5 +112,8 @@ export function createBus({ io, page, channel }) {
     },
     requestState() { if ( providers.size || handlers.size ) send(HELLO, null, "all"); }
   };
+  // the late joiner's hello goes out once handlers can exist (Foundry: at "ready"; elsewhere on the next tick).
+  // After `bus` exists: a module whose first sync() comes after "ready" gets io.ready called at once.
+  if ( io.ready ) io.ready(() => bus.requestState()); else io.setTimer(() => bus.requestState(), 0);
   return bus;
 }
