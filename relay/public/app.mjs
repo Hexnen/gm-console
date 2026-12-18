@@ -2380,6 +2380,11 @@ function takeSave(data) {
   if ( !data.ok ) {
     // A late refusal: the page has been treating the edit as saved, and a snapshot may have replaced it.
     if ( late ) {
+      // By now another board may be under edit: it must not receive this one's tiles or way back.
+      if ( editBoard?.key !== save.key ) {
+        showToast(`Nie zapisano: ${data.text || "konsola odrzuciła układ"}`, true);
+        return true;
+      }
       if ( !dirty ) {
         state.groups = JSON.parse(JSON.stringify(save.sent));
         render();

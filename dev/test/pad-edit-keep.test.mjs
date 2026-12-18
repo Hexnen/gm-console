@@ -148,3 +148,17 @@ test("a save on the way out of edit mode that never reaches the GM keeps the edi
   assert.equal(p.run("state.groups[0].items[0].size"), "2x1", "not overwritten after the failure");
   assert.equal(p.run("editing && dirty"), true);
 });
+
+test("a late refusal does not put one board's layout into an edit of another board", async () => {
+  const p = page();
+  p.run('editBoard = activeBoard = { key: "a", label: "A", rev: "1" }');
+  p.run('state.groups[0].items[0].size = "2x1"; dirty = true; editing = false');
+  await p.run("saveLayout()");
+  p.timers[0]();
+  // the GM moved to another board and the user opened edit mode there, nothing changed yet
+  p.run('activeBoard = editBoard = { key: "b", label: "B", rev: "7" }; editing = true');
+  p.run('state.groups = [{ id: "g", name: "G", items: [{ macroId: "other", size: "1x1" }] }]; editSnapshot = snapshotGroups()');
+  verdict(p, p.ctx.sent.reqId, null);
+  assert.equal(p.run("state.groups[0].items[0].macroId"), "other", "board B keeps its own tiles");
+  assert.equal(p.run("editSnapshot[0].items[0].macroId"), "other", "and its own way back");
+});
