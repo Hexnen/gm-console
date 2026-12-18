@@ -37,6 +37,10 @@ function page() {
     ${cut('source.addEventListener("state"', "\n  });")}
     ${cut("const saves = new Map();", ";")}
     ${cut("const SAVE_ACK_MS", ";")}
+    var CALL_TIMEOUT_MS = 1;
+    ${SRC.includes("const lateSaves") ? cut("const lateSaves", ";") + cut("let savedStep", ";") : ""}
+    function strandEdit(m) { dirty = true; editing = true; refused = m; }
+    var refused = null;
     ${cut("function snapshotGroups()", "\n}")}
     ${cut("function awaitSave(", "\n}")}
     ${cut("function acceptSave(", "\n}")}
@@ -78,4 +82,52 @@ test("an accepted save with no further change is clean", async () => {
   await p.run("saveLayout()");
   p.run(`takeSave({ reqId: "${p.ctx.sent.reqId}", ok: true })`);
   assert.equal(p.run("dirty"), false);
+});
+
+/** Save once, let the 4 s pass, and change the board again. */
+async function lateSave(p) {
+  p.run('editBoard = activeBoard = { key: "default", label: "B", rev: "1" }');
+  p.run('state.groups[0].items[0].size = "2x1"; dirty = true');
+  await p.run("saveLayout()");
+  const first = p.ctx.sent.reqId;
+  p.timers[0]();
+  p.run('state.groups[0].items[0].confirm = true; dirty = true');
+  return first;
+}
+const verdict = (p, reqId, rev) => p.run(`takeSave({ reqId: "${reqId}", ok: ${!!rev},
+  layout: ${rev ? `{ key: "default", rev: "${rev}" }` : "undefined"} })`);
+
+test("a verdict later than the ack window still moves the edit onto the stored revision", async () => {
+  const p = page();
+  const first = await lateSave(p);
+  assert.equal(verdict(p, first, "2"), true);
+  assert.equal(p.run("dirty"), true, "the second change is still unsaved");
+  await p.run("saveLayout()");
+  assert.equal(p.ctx.sent.board.rev, "2");
+});
+
+test("a second save sent before the late verdict is refused once and resent by itself", async () => {
+  const p = page();
+  const first = await lateSave(p);
+  await p.run("saveLayout()");
+  const second = p.ctx.sent.reqId;
+  verdict(p, first, "2");
+  verdict(p, second, null);
+  await new Promise(r => setImmediate(r));
+  assert.equal(p.run("refused"), null);
+  assert.notEqual(p.ctx.sent.reqId, second, "sent again");
+  assert.equal(p.ctx.sent.board.rev, "2");
+  assert.equal(p.ctx.sent.groups[0].items[0].confirm, true);
+});
+
+test("a refusal later than the ack window hands the edit back, even after a snapshot", async () => {
+  const p = page();
+  p.run('editBoard = activeBoard = { key: "default", label: "B", rev: "1" }');
+  p.run('state.groups[0].items[0].size = "2x1"; dirty = true; editing = false');
+  await p.run("saveLayout()");
+  p.timers[0]();
+  p.snapshot(); // the GM's board replaces the edit, which the page believes is stored
+  verdict(p, p.ctx.sent.reqId, null);
+  assert.ok(p.run("refused"));
+  assert.equal(p.run("state.groups[0].items[0].size"), "2x1");
 });

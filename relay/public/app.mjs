@@ -2314,6 +2314,10 @@ function strandEdit(message) {
 
 /** Saves waiting for the GM's verdict: our own reqId -> {timer, sent: the groups that went up}. */
 const saves = new Map();
+/** Saves already reported as stored whose verdict can still arrive (a GM tab slower than SAVE_ACK_MS). */
+const lateSaves = new Map();
+/** The last board step a verdict confirmed: `{key, from, to}` revisions, or null. */
+let savedStep = null;
 
 /**
  * How long to wait for a console to say whether it took the layout.
@@ -2332,11 +2336,17 @@ const SAVE_ACK_MS = 4000;
  */
 function awaitSave(reqId, sent) {
   showToast("Zapisuję…");
-  saves.set(reqId, { sent, timer: setTimeout(() => {
+  // `key` / `rev`: the board version this save was made from. `before`: the baseline to go back to if a
+  // late verdict turns out to be a refusal.
+  const save = { sent, before: editSnapshot, key: editBoard?.key, rev: editBoard?.rev };
+  save.timer = setTimeout(() => {
     saves.delete(reqId);
+    lateSaves.set(reqId, save);
+    setTimeout(() => lateSaves.delete(reqId), CALL_TIMEOUT_MS);
     acceptSave(sent);
     showToast("Układ zapisany");
-  }, SAVE_ACK_MS) });
+  }, SAVE_ACK_MS);
+  saves.set(reqId, save);
 }
 
 /**
@@ -2359,26 +2369,48 @@ function acceptSave(sent) {
  * @returns {boolean}    True when it belonged to a save.
  */
 function takeSave(data) {
-  const save = saves.get(data?.reqId);
+  const late = lateSaves.get(data?.reqId);
+  const save = saves.get(data?.reqId) ?? late;
   if ( save === undefined ) return false;
   clearTimeout(save.timer);
   saves.delete(data.reqId);
+  lateSaves.delete(data.reqId);
   if ( !data.ok ) {
+    // A late refusal: the page has been treating the edit as saved, and a snapshot may have replaced it.
+    if ( late ) {
+      if ( !dirty ) {
+        state.groups = JSON.parse(JSON.stringify(save.sent));
+        render();
+      }
+      editSnapshot = save.before;
+    }
+    // Refused only because our own earlier save moved the board on while this one was in the air
+    // (both left from the same revision): send it again from the revision that save produced.
+    if ( save.rev && (savedStep?.key === save.key) && (savedStep.from === save.rev)
+      && (editBoard?.rev === savedStep.to) ) {
+      dirty = true;
+      saveLayout();
+      return true;
+    }
     strandEdit(`Nie zapisano: ${data.text || "konsola odrzuciła układ"}`);
     return true;                         // claimed either way; it was still a save
   }
-  acceptSave(save.sent);
+  // A late one was already accepted when it timed out; only the board identity is news.
+  if ( !late ) acceptSave(save.sent);
   // Onto what the console actually stored, fingerprint and all: it sanitises on
   // the way in, so only it can say what the board now looks like — and without
   // that the next save of this same session would be refused as stale.
   if ( data.layout?.key ) {
+    savedStep = { key: data.layout.key, from: save.rev, to: String(data.layout.rev ?? "") };
+    // A late verdict must not wind a newer identity back.
+    if ( late && ((editBoard?.key !== save.key) || (editBoard?.rev !== save.rev)) ) return true;
     editBoard = {
       key: data.layout.key,
       label: (editBoard?.key === data.layout.key) ? editBoard.label : (activeBoard?.label ?? data.layout.key),
       rev: String(data.layout.rev ?? "")
     };
   }
-  showToast("Układ zapisany");
+  if ( !late ) showToast("Układ zapisany");
   return true;
 }
 
