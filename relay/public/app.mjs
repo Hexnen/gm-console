@@ -2892,7 +2892,14 @@ async function sendCommand(name, payload = {}, { onAnswer, onGiveUp, fail = "", 
   }
   const reqId = newId();
   if ( onAnswer ) {
-    answers.set(reqId, onAnswer);
+    // A refusal (`ok: false`: the GM's stream dropped, the command threw) arrives on the
+    // same frame as an answer and carries none of its fields, so it is a give-up, said aloud.
+    answers.set(reqId, data => {
+      if ( data?.ok !== false ) return onAnswer(data);
+      haptics.trigger("error");
+      showToast(data.text || fail, true);
+      onGiveUp?.();
+    });
     // The GM's tab can go away mid-question and the relay drops the pending call
     // without telling anyone, so an answer that never comes must not leave its
     // handler in the map for the life of the page.
