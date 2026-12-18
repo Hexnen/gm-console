@@ -41,6 +41,7 @@ function page() {
     ${SRC.includes("const lateSaves") ? cut("const lateSaves", ";") + cut("let savedStep", ";") : ""}
     function strandEdit(m) { dirty = true; editing = true; refused = m; }
     var refused = null;
+    ${SRC.includes("let posting") ? cut("let posting", ";") : ""}
     ${cut("function snapshotGroups()", "\n}")}
     ${cut("function awaitSave(", "\n}")}
     ${cut("function acceptSave(", "\n}")}
@@ -130,4 +131,20 @@ test("a refusal later than the ack window hands the edit back, even after a snap
   verdict(p, p.ctx.sent.reqId, null);
   assert.ok(p.run("refused"));
   assert.equal(p.run("state.groups[0].items[0].size"), "2x1");
+});
+
+test("a save on the way out of edit mode that never reaches the GM keeps the edit", async () => {
+  const p = page();
+  let fail;
+  p.ctx.fetch = () => new Promise((_, reject) => { fail = reject; });
+  p.ctx.relayReason = () => "no gm connected";
+  p.run('state.groups[0].items[0].size = "2x1"; dirty = true; editing = false'); // "Gotowe" -> "Zapisz"
+  const saving = p.run("saveLayout()");
+  p.snapshot(); // arrives while the request is still out
+  assert.equal(p.run("state.groups[0].items[0].size"), "2x1", "not overwritten in flight");
+  fail(new Error("503"));
+  await saving;
+  p.snapshot(); // the GM comes back and publishes their board
+  assert.equal(p.run("state.groups[0].items[0].size"), "2x1", "not overwritten after the failure");
+  assert.equal(p.run("editing && dirty"), true);
 });

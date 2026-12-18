@@ -471,7 +471,7 @@ function connect() {
     // mid-edit rather than overwriting work that was never stored.
     // An open parameter editor counts too, before its first keystroke: it holds the
     // tile object itself, and a replaced `state` would leave it editing an orphan.
-    if ( (editing || saves.size) && (dirty || drags.size || paramsItem) ) {
+    if ( (editing || saves.size || posting) && (dirty || drags.size || paramsItem) ) {
       state.library = incoming.library ?? state.library;
       // Same reasoning as the library: neither is part of the arrangement being
       // edited, and a star made from the tile tools has to survive its own echo.
@@ -2318,6 +2318,8 @@ const saves = new Map();
 const lateSaves = new Map();
 /** The last board step a verdict confirmed: `{key, from, to}` revisions, or null. */
 let savedStep = null;
+/** Layout POSTs not answered yet: the edit is still only here, before there is a verdict to wait for. */
+let posting = 0;
 
 /**
  * How long to wait for a console to say whether it took the layout.
@@ -2440,6 +2442,7 @@ async function saveLayout() {
   // its own, exactly as it does for a fire.
   const reqId = newId();
   const sent = snapshotGroups();
+  posting++;
   try {
     const res = await fetch("/api/layout", {
       method: "POST",
@@ -2462,8 +2465,11 @@ async function saveLayout() {
     // A save that never left the tablet and one the relay refused are different
     // news, and `err.message` used to print the browser's own English for the
     // first. The edit is still here and still dirty either way, so the line says
-    // which of the two it was and leaves the work alone.
-    showToast(`Nie zapisano: ${relayReason(err) || "brak połączenia — spróbuj jeszcze raz"}`, true);
+    // which of the two it was and leaves the work alone. Back into edit mode, or
+    // after "Gotowe" the next snapshot from the GM would overwrite it.
+    strandEdit(`Nie zapisano: ${relayReason(err) || "brak połączenia — spróbuj jeszcze raz"}`);
+  } finally {
+    posting--;
   }
 }
 
